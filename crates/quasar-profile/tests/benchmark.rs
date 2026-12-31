@@ -126,3 +126,38 @@ fn benchmark_reports_use_explicit_diagnostics_handles() {
     s.report(&Diagnostics::disabled()).unwrap();
     assert_eq!(sink.len(), 2);
 }
+
+#[test]
+fn gpu_budget_checks_every_retained_sample_and_ignores_warmup_and_eviction() {
+    let mut session = BenchmarkSession::new(BenchmarkConfig {
+        warmup_frames: 1,
+        sample_capacity: 2,
+        thresholds: ProfileThresholds {
+            max_gpu_frame_p99_nanos: Some(20),
+            ..ProfileThresholds::default()
+        },
+    })
+    .unwrap();
+    let sample = |gpu_frame_nanos| FrameSample {
+        gpu_frame_nanos,
+        ..FrameSample::default()
+    };
+    assert!(!session.record(sample(None))); // warmup
+    assert_eq!(session.check(), Err(BenchmarkError::NoSamples));
+    assert!(session.record(sample(None)));
+    assert!(session.record(sample(Some(10))));
+    assert_eq!(session.summary().gpu_frame.samples, 1);
+    assert_eq!(session.check(), Err(BenchmarkError::MissingGpu));
+    assert!(session.record(sample(Some(20)))); // missing sample is evicted
+    assert_eq!(session.summary().gpu_frame.samples, 2);
+    assert_eq!(session.check(), Ok(())); // exact limit
+    assert!(session.record(sample(Some(21))));
+    assert_eq!(
+        session.check(),
+        Err(BenchmarkError::Threshold(ProfileViolation {
+            metric: "gpu_frame.p99",
+            observed: 21,
+            limit: 20
+        }))
+    );
+}

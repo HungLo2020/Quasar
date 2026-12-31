@@ -146,3 +146,91 @@ fn frame_reports_map_into_samples() {
     assert_eq!(sample.gpu_frame_nanos, Some(6000));
     assert_eq!(sample.blocking_waits, 3);
 }
+
+#[test]
+fn nearest_rank_percentiles_handle_unsorted_nonintegral_ranks_and_outliers() {
+    // 101 values in a deterministic permutation: p50, p95 and p99 must round
+    // their ranks up rather than down or interpolate.
+    let distribution = Distribution::from_values((0..101).map(|i| (i * 37) % 101 + 1));
+    assert_eq!(distribution.samples, 101);
+    assert_eq!(distribution.min, 1);
+    assert_eq!(distribution.max, 101);
+    assert_eq!(distribution.p50, 51);
+    assert_eq!(distribution.p95, 96);
+    assert_eq!(distribution.p99, 100);
+    assert_eq!(distribution.mean, 51.0);
+
+    // At exactly 100 samples the single worst frame is not the p99 frame.
+    let distribution = Distribution::from_values((1..=99).chain([10_000]));
+    assert_eq!(distribution.p99, 99);
+    assert_eq!(distribution.max, 10_000);
+}
+
+#[test]
+fn every_threshold_accepts_equality_and_reports_its_own_metric() {
+    let mut profiler = FrameProfiler::new(1);
+    profiler.record(FrameSample {
+        cpu_frame_nanos: 100,
+        gpu_frame_nanos: Some(200),
+        acquire_nanos: 300,
+        present_nanos: 400,
+        draws: 500,
+        ..FrameSample::default()
+    });
+    let summary = profiler.summary();
+    let limits = ProfileThresholds {
+        max_cpu_frame_p99_nanos: Some(100),
+        max_gpu_frame_p99_nanos: Some(200),
+        max_acquire_p99_nanos: Some(300),
+        max_present_p99_nanos: Some(400),
+        max_draws_p99: Some(500),
+    };
+    assert_eq!(limits.check(&summary), Ok(()));
+    for (thresholds, metric, observed) in [
+        (
+            ProfileThresholds {
+                max_cpu_frame_p99_nanos: Some(99),
+                ..limits
+            },
+            "cpu_frame.p99",
+            100,
+        ),
+        (
+            ProfileThresholds {
+                max_gpu_frame_p99_nanos: Some(199),
+                ..limits
+            },
+            "gpu_frame.p99",
+            200,
+        ),
+        (
+            ProfileThresholds {
+                max_acquire_p99_nanos: Some(299),
+                ..limits
+            },
+            "acquire.p99",
+            300,
+        ),
+        (
+            ProfileThresholds {
+                max_present_p99_nanos: Some(399),
+                ..limits
+            },
+            "present.p99",
+            400,
+        ),
+        (
+            ProfileThresholds {
+                max_draws_p99: Some(499),
+                ..limits
+            },
+            "draws.p99",
+            500,
+        ),
+    ] {
+        let violation = thresholds.check(&summary).unwrap_err();
+        assert_eq!(violation.metric, metric);
+        assert_eq!(violation.observed, observed);
+        assert_eq!(violation.limit, observed - 1);
+    }
+}
