@@ -32,6 +32,15 @@ fn narrow_phase() -> rapier::geometry::NarrowPhase {
     rapier::geometry::NarrowPhase::new()
 }
 
+#[cfg(feature = "dynamics")]
+fn run(
+    world: &mut RapierWorld,
+    hooks: &dyn PhysicsHooks,
+    events: &dyn rapier::pipeline::EventHandler,
+) {
+    world.step_with_events(hooks, events);
+}
+
 include!("world.rs");
 
 /// In 2D nothing turns around the way up.

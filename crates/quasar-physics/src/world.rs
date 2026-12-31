@@ -14,7 +14,7 @@ use rapier::geometry::ColliderSet;
 #[cfg(feature = "events")]
 use rapier::pipeline::ChannelEventCollector;
 #[cfg(feature = "dynamics")]
-use rapier::prelude::{ContactModificationContext, PhysicsHooks};
+use rapier::pipeline::{ContactModificationContext, ModifiableContacts, PhysicsHooks};
 #[cfg(feature = "dynamics")]
 use rapier::dynamics::{ImpulseJointHandle, RigidBody, RigidBodyHandle};
 use rapier::{
@@ -40,14 +40,47 @@ pub use rapier::pipeline::QueryFilterFlags;
 /// Give a collider this in its active hooks, and things only land on it:
 /// what comes from below or from the side goes through. The side to land on
 /// is its own Y axis.
-pub const ONE_WAY: ActiveHooks = ActiveHooks::MODIFY_SOLVER_CONTACTS;
+// The second one tells it from what only leaves out contacts near a joint.
+pub const ONE_WAY: ActiveHooks =
+    ActiveHooks::MODIFY_SOLVER_CONTACTS.union(ActiveHooks::FILTER_INTERSECTION_PAIR);
+
+/// Where the two sides of a joint don't touch, in this step.
+#[cfg(feature = "dynamics")]
+struct Clear {
+    bodies: [RigidBodyHandle; 2],
+    at: rapier::math::Vector,
+    /// The way of the line that it turns around or slides along.
+    along: Option<rapier::math::Vector>,
+    distance: f32,
+}
 
 #[cfg(feature = "dynamics")]
-struct OneWay;
+impl Clear {
+    fn is_near(&self, point: rapier::math::Vector) -> bool {
+        let aside = point - self.at;
+        let aside = aside - self.along.map_or(aside * 0.0, |way| way * aside.dot(way));
+        aside.length_squared() < self.distance * self.distance
+    }
+}
+
+/// What the worlds here change about contacts.
+#[cfg(feature = "dynamics")]
+struct Hooks(Vec<Clear>);
 
 #[cfg(feature = "dynamics")]
-impl PhysicsHooks for OneWay {
+impl PhysicsHooks for Hooks {
     fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
+        let bodies = [context.rigid_body1, context.rigid_body2];
+        for clear in &self.0 {
+            let [a, b] = clear.bodies.map(Some);
+            if (bodies == [a, b] || bodies == [b, a])
+                && let ModifiableContacts::Rigid(contacts) = &mut context.contacts
+            {
+                contacts
+                    .solver_contacts
+                    .retain(|c| !clear.is_near((c.anchor1 + c.anchor2) * 0.5));
+            }
+        }
         let one_way = |handle| {
             let collider = context.colliders.get(handle)?;
             collider
@@ -237,6 +270,8 @@ pub struct PhysicsWorld {
     config: WorldConfig<DIM>,
     accumulator: f64,
     fixed_steps: u64,
+    /// See [`Self::collide_beyond`].
+    clear: Vec<(ImpulseJointHandle, f32)>,
     /// No bodies at all, for [`Self::walk`].
     no_bodies: rapier::dynamics::RigidBodySet,
     #[cfg(feature = "events")]
@@ -258,6 +293,7 @@ impl PhysicsWorld {
             config,
             accumulator: 0.0,
             fixed_steps: 0,
+            clear: Vec::new(),
             no_bodies: rapier::dynamics::RigidBodySet::new(),
             #[cfg(feature = "events")]
             events: EventQueue::new(),
@@ -287,13 +323,68 @@ impl PhysicsWorld {
         self.accumulator = 0.0;
     }
 
+    /// Lets the two sides of a joint touch only where they are further than
+    /// `distance` from what it turns around: from the line of a hinge or a
+    /// slider, or the point that others are tied at. The corners next to a
+    /// hinge would jam it otherwise. 0 lets them touch everywhere.
+    ///
+    /// The joint needs
+    /// [`contacts_enabled`](rapier::dynamics::GenericJoint::contacts_enabled).
+    pub fn collide_beyond(&mut self, joint: ImpulseJointHandle, distance: f32) {
+        self.clear.retain(|(known, _)| *known != joint);
+        if distance > 0.0 {
+            self.clear.push((joint, distance));
+        }
+    }
+
+    /// Where the sides of joints don't touch now.
+    fn clear(&mut self) -> Vec<Clear> {
+        use rapier::dynamics::JointAxesMask;
+        let world = &mut self.inner;
+        self.clear
+            .retain(|(joint, _)| world.impulse_joints.contains(*joint));
+        let mut all = Vec::with_capacity(self.clear.len());
+        for (joint, distance) in &self.clear {
+            let Some(joint) = world.impulse_joints.get(*joint) else {
+                continue;
+            };
+            let bodies = [joint.body1(), joint.body2()];
+            let [Some(one), Some(two)] = bodies.map(|b| world.bodies.get(b)) else {
+                continue;
+            };
+            let frame = *two.position() * joint.data.local_frame2;
+            let locked = joint.data.locked_axes;
+            let has_line = DIM == 3 && locked == JointAxesMask::LOCKED_REVOLUTE_AXES
+                || locked == JointAxesMask::LOCKED_PRISMATIC_AXES;
+            all.push(Clear {
+                bodies,
+                at: frame.translation,
+                along: has_line.then(|| frame.rotation * rapier::math::Vector::X),
+                distance: *distance,
+            });
+            // One side is enough, and one of them may have many colliders.
+            let side = if one.colliders().len() < two.colliders().len() { one } else { two };
+            for handle in side.colliders() {
+                let hooks = world.colliders.get(*handle).map(|c| c.active_hooks());
+                if let Some(hooks) = hooks
+                    && !hooks.contains(ActiveHooks::MODIFY_SOLVER_CONTACTS)
+                    && let Some(collider) = world.colliders.get_mut(*handle)
+                {
+                    collider.set_active_hooks(hooks | ActiveHooks::MODIFY_SOLVER_CONTACTS);
+                }
+            }
+        }
+        all
+    }
+
     /// Advances exactly one fixed timestep.
     pub fn step_fixed(&mut self) -> StepReport {
         self.inner.integration_parameters.dt = self.config.step.fixed_dt;
+        let hooks = Hooks(self.clear());
         #[cfg(feature = "events")]
-        self.inner.step_with_events(&OneWay, &self.events.collector);
+        run(&mut self.inner, &hooks, &self.events.collector);
         #[cfg(not(feature = "events"))]
-        self.inner.step_with_events(&OneWay, &());
+        run(&mut self.inner, &hooks, &());
         self.fixed_steps += 1;
         StepReport {
             steps: 1,

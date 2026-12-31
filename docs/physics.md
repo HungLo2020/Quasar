@@ -232,9 +232,29 @@ Long chains of heavy bodies sag. Raise `Body::joint_steps` on one of them; 8 to
 itself needs the same. For cars, use [vehicles](vehicles.md) instead of
 building one from joints.
 
+The two sides of a joint don't bump into each other, unless `collide` is on.
+Then a crane's arm stops at a wall of its own ship. A door as thick as its frame
+jams, though: the edges next to its hinge meet as soon as it turns. Set
+`collide_beyond` to let the two touch only where they are further than that from
+the line the hinge turns around. 0.75 does for doors and ramps one unit thick:
+
+```rust
+let ramp = Joint {
+    joint: JointKind::Hinge { axis: [0.0, 0.0, 1.0], limits: [-90.0, 90.0] },
+    collide: true,
+    collide_beyond: 0.75,
+    ..Joint::default()
+};
+```
+
+For a slider the line is the one it moves along. For other joints it is the
+point where they are tied. Without components, call
+`PhysicsWorld::collide_beyond`.
+
 ## Common problems
 
-- **Things pass through each other.** Set `fast` on the quick one. If it is a
+- **Things pass through each other.** Set `fast` on the quick one. That works for grids of
+  blocks too, and two fast ones stop at each other. If it is a
   `Character`, check that you move it with `walk`, not by writing its
   `Transform`.
 - **A character can't jump.** `on_ground` is only true if something solid is
@@ -361,9 +381,10 @@ can be any size.
 - `VoxelGrid::in_world` is terrain. Call `follow` and `build` each step.
 - `VoxelGrid::on_body` is a ship. Call `set_weight` after `build` to give the
   body the mass of its blocks, and `settle` after each step.
-- In a Rapier world of your own, set `narrow_phase` to `voxel3::narrow_phase()`.
-  The worlds of `quasar-physics` have it already. Without it, large grids that
-  touch each other cost several times as much.
+- In a Rapier world of your own, set `narrow_phase` to `voxel3::narrow_phase()`,
+  or large grids that touch each other cost several times as much. Step it with
+  `voxel3::step`, or fast grids (`enable_ccd`) go through things. The worlds of
+  `quasar-physics` do both already.
 
 `move_bodies` transfers bodies to another `PhysicsWorld` with their velocity,
 colliders and joints, for games that keep a physics world per level.

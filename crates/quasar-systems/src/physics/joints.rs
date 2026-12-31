@@ -48,6 +48,7 @@ impl Simulation {
                     && let Some(live) = raw.impulse_joints.get_mut(old.handle, true) {
                     adjust(&mut live.data, &joint);
                 }
+                self.world.collide_beyond(old.handle, joint.collide_beyond);
                 self.joints.insert(e, JointEntry { joint, ..old });
                 return;
             }
@@ -103,6 +104,7 @@ impl Simulation {
         }
         adjust(&mut made, &joint);
         let handle = raw.insert_impulse_joint(parent, child.handle, made);
+        self.world.collide_beyond(handle, joint.collide_beyond);
         self.joints.insert(
             e,
             JointEntry {

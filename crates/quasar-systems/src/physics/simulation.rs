@@ -299,6 +299,7 @@ impl Simulation {
                     parent,
                     ..entry
                 };
+                to.world.collide_beyond(handle, entry.joint.collide_beyond);
                 to.joints.insert(e, entry);
             }
         }
@@ -583,6 +584,7 @@ impl Simulation {
             let far = far.filter(|(_, b)| b.place.at.abs().max_element() > ROOM);
             held.extend(far.map(|(e, _)| *e));
         }
+        self.hold_tied(&mut held);
         for e in self.held.symmetric_difference(&held) {
             let Some(entry) = self.bodies.get(e).filter(|b| b.kind == BodyKind::Dynamic) else {
                 continue;
@@ -592,6 +594,31 @@ impl Simulation {
             }
         }
         self.held = held;
+    }
+
+    /// Adds what is tied to something held: a joint to it does nothing, so
+    /// that would fall.
+    fn hold_tied(&self, held: &mut BTreeSet<Entity>) {
+        if held.is_empty() || self.joints.is_empty() {
+            return;
+        }
+        let bodies = &self.world.raw().bodies;
+        let dynamic = |handle: RigidBodyHandle| {
+            let body = bodies.get(handle).filter(|b| b.is_dynamic())?;
+            entity(body.user_data)
+        };
+        let mut ties: BTreeMap<Entity, Vec<Entity>> = BTreeMap::new();
+        for joint in self.joints.values() {
+            if let (Some(a), Some(b)) = (dynamic(joint.child), dynamic(joint.parent)) {
+                ties.entry(a).or_default().push(b);
+                ties.entry(b).or_default().push(a);
+            }
+        }
+        let mut next: Vec<Entity> = held.iter().copied().collect();
+        while let Some(e) = next.pop() {
+            let tied = ties.get(&e).into_iter().flatten();
+            next.extend(tied.copied().filter(|e| held.insert(*e)));
+        }
     }
 
     /// What moves, and where it can be after the next tick.

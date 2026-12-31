@@ -38,6 +38,18 @@ fn narrow_phase() -> rapier::geometry::NarrowPhase {
     rapier::geometry::NarrowPhase::new()
 }
 
+#[cfg(feature = "dynamics")]
+fn run(
+    world: &mut RapierWorld,
+    hooks: &dyn PhysicsHooks,
+    events: &dyn rapier::pipeline::EventHandler,
+) {
+    #[cfg(feature = "voxel")]
+    crate::voxel3::step(world, hooks, events);
+    #[cfg(not(feature = "voxel"))]
+    world.step_with_events(hooks, events);
+}
+
 include!("world.rs");
 
 /// Something that moves over ground whose colliders are only made near it.

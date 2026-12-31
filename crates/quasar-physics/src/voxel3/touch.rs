@@ -8,6 +8,7 @@ use super::EDGE;
 use quasar_math::{IVec3, Mat3, Vec3};
 use rapier3d::geometry::{ContactData, ContactManifoldData, NarrowPhase, SharedShape};
 use rapier3d::math::Pose;
+use rapier3d::parry::bounding_volume::Aabb;
 use rapier3d::parry::query::details::{NormalConstraints, ShapeCastOptions};
 use rapier3d::parry::query::{
     ClosestPoints, Contact, ContactManifold, ContactManifoldsWorkspace, DefaultQueryDispatcher,
@@ -16,7 +17,7 @@ use rapier3d::parry::query::{
 };
 use rapier3d::parry::shape::{Cuboid, Shape};
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, OnceLock, PoisonError, RwLock};
 
 /// A Rapier narrow phase that knows the chunks of a [`VoxelGrid`], so that
 /// large ones cost little where they touch each other. The worlds in
@@ -61,6 +62,8 @@ pub(super) struct Edges {
     /// Blocks at a corner, then those at an edge.
     corners: Vec<IVec3>,
     edges: Vec<IVec3>,
+    /// Its blocks in as few boxes as is easy, once something fast needs them.
+    boxes: OnceLock<Arc<[Aabb]>>,
 }
 
 /// Along how many axes a block has an open side: 3 at a corner, 2 at an edge
@@ -79,6 +82,7 @@ impl Edges {
             sides: Box::new([NONE; (EDGE * EDGE * EDGE) as usize]),
             corners: Vec::new(),
             edges: Vec::new(),
+            boxes: OnceLock::new(),
         };
         for (at, sides) in blocks.filter(|(_, sides)| *sides != INSIDE) {
             all.sides[super::grid::index(at)] = sides;
@@ -109,6 +113,35 @@ impl Edges {
         first.cmple(last).all().then_some([first, last])
     }
 
+    /// Grows each box along x, then z, then y.
+    fn boxes(&self) -> Arc<[Aabb]> {
+        let mut left: Vec<bool> = self.sides.iter().map(|sides| *sides != NONE).collect();
+        let mut boxes = Vec::new();
+        for first in cells_in(self.first, self.last) {
+            if !left[super::grid::index(first)] {
+                continue;
+            }
+            let mut last = first;
+            for way in [IVec3::X, IVec3::Z, IVec3::Y] {
+                loop {
+                    let next = (first * (1 - way) + (last + 1) * way, last + way);
+                    let is_free = (last + way).max_element() < EDGE
+                        && cells_in(next.0, next.1).all(|c| left[super::grid::index(c)]);
+                    if !is_free {
+                        break;
+                    }
+                    last += way;
+                }
+            }
+            for cell in cells_in(first, last) {
+                left[super::grid::index(cell)] = false;
+            }
+            let [from, to] = [first, last + 1].map(|c| c.as_vec3() * self.scale);
+            boxes.push(Aabb::new(from, to));
+        }
+        boxes.into()
+    }
+
     fn sides(&self, at: IVec3) -> u8 {
         self.sides[super::grid::index(at)]
     }
@@ -132,6 +165,15 @@ pub(super) struct Known {
 
 fn place_of(shape: &dyn Shape) -> usize {
     std::ptr::from_ref(shape).cast::<()>().addr()
+}
+
+/// The blocks of a chunk in a few boxes.
+pub(super) fn boxes_of(shape: &dyn Shape) -> Option<Arc<[Aabb]>> {
+    shape.as_voxels()?;
+    let known = KNOWN.read().unwrap_or_else(PoisonError::into_inner);
+    let edges = known.get(&place_of(shape))?.clone();
+    drop(known);
+    Some(edges.boxes.get_or_init(|| edges.boxes()).clone())
 }
 
 impl Known {

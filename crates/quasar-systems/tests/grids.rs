@@ -37,6 +37,10 @@ name = "slab"
 color = "#a0a0a0"
 height = 0.5
 [[block]]
+name = "pane"
+color = "#a0a0a0"
+height = 0.125
+[[block]]
 name = "lamp"
 color = "#ffffff"
 light = 14
@@ -843,4 +847,223 @@ fn wheels_weigh_beside_blocks() {
     game.app.run_ticks(1);
     let mass = game.body(ship).mass();
     assert!((mass - 8.0).abs() < 1e-3, "{mass}");
+}
+
+impl Game {
+    fn launch(&mut self, e: Entity, way: Vec3) {
+        let mut ship = self.app.world_mut().entity_mut(e);
+        ship.get_mut::<Body>().unwrap().fast = true;
+        ship.get_mut::<Velocity>().unwrap().linear = way;
+    }
+
+    /// Where the middle of `other`, a box of `size`, is as `e` sees it.
+    fn seen(&self, e: Entity, other: Entity, size: Vec3) -> Vec3 {
+        let of = |e| self.app.world().get::<GlobalTransform>(e).unwrap().0;
+        of(e)
+            .inverse()
+            .transform_point3(of(other).transform_point3(size / 2.0))
+    }
+}
+
+/// Flies two plates at each other that are both `turn`ed a little, and says
+/// how many of them went through the other one.
+fn plates_through(thick: i32, speed: f32, turn: Quat) -> usize {
+    let size = IVec3::new(5, 5, thick);
+    let half = size.as_vec3() / 2.0;
+    // All at once, far apart.
+    let mut game = no_gravity();
+    let pairs: Vec<_> = (0..8)
+        .map(|i| {
+            let at = Vec3::new(i as f32 * 60.0, 0.0, 0.0);
+            let gap = 10.0 + i as f32 * 0.11;
+            // Its middle a little beside that of the first.
+            let there = at + half + Vec3::new(0.3, 0.2, gap) - turn * half;
+            let there = Transform::from_translation(there);
+            let one = game.ship(size, Transform::from_translation(at));
+            (one, game.ship(size, there.with_rotation(turn)))
+        })
+        .collect();
+    game.app.update();
+    for (one, two) in &pairs {
+        game.launch(*one, Vec3::Z * speed);
+        game.launch(*two, Vec3::Z * -speed);
+    }
+    let mut gone = [false; 8];
+    for _ in 0..15 {
+        game.app.update();
+        for (i, (one, two)) in pairs.iter().enumerate() {
+            let at = game.seen(*one, *two, size.as_vec3()) - half;
+            gone[i] |= at.z < 0.0 && at.truncate().abs().max_element() < 2.5;
+        }
+    }
+    gone.iter().filter(|gone| **gone).count()
+}
+
+#[test]
+fn fast_plates_never_go_through_each_other() {
+    for turn in [
+        Quat::IDENTITY,
+        Quat::from_euler(quasar_math::EulerRot::XYZ, 0.3, 0.2, 0.7),
+    ] {
+        for (thick, speed) in [(1, 30.0), (1, 50.0), (2, 50.0), (3, 50.0), (1, 200.0)] {
+            let through = plates_through(thick, speed, turn);
+            assert_eq!(through, 0, "{thick} thick at {speed}, turned {turn}");
+        }
+    }
+}
+
+#[test]
+fn a_fast_ship_never_goes_through_a_thin_floor() {
+    for block in ["pane", "slab", "stone"] {
+        for speed in [30.0, 50.0, 200.0] {
+            let mut game = no_gravity();
+            let mut ships = Vec::new();
+            for i in 0..8 {
+                let at = Vec3::new(i as f32 * 60.0, 0.0, 0.0);
+                let ground = Transform::from_translation(at - Vec3::new(2.0, 0.0, 2.0));
+                let floor = game.grid(IVec3::new(9, 1, 9), ground);
+                let mut blocks = game.blocks(floor);
+                blocks
+                    .fill(IVec3::ZERO, IVec3::new(8, 0, 8), block)
+                    .unwrap();
+                let above = at + Vec3::Y * (10.0 + i as f32 * 0.11);
+                let turn = Quat::from_rotation_x(i as f32 * 0.2);
+                let place = Transform::from_translation(above).with_rotation(turn);
+                ships.push(game.ship(IVec3::new(4, 1, 4), place));
+            }
+            game.app.update();
+            for ship in &ships {
+                game.launch(*ship, Vec3::Y * -speed);
+            }
+            for _ in 0..15 {
+                game.app.update();
+                for ship in &ships {
+                    let middle = game.get::<GlobalTransform>(*ship).0;
+                    let middle = middle.transform_point3(Vec3::new(2.0, 0.5, 2.0));
+                    let (x, z) = (middle.x.rem_euclid(60.0), middle.z);
+                    let over = (-2.0..7.0).contains(&x) && (-2.0..7.0).contains(&z);
+                    assert!(!over || middle.y > 0.0, "{block} at {speed}: {middle}");
+                }
+            }
+        }
+    }
+}
+
+/// It isn't caught by the edges of the blocks it slides over.
+#[test]
+fn a_fast_ship_slides_over_a_floor_of_blocks() {
+    let far = [false, true].map(|fast| {
+        let mut game = space();
+        let ground = Transform::from_xyz(-5.0, -1.0, -5.0);
+        game.grid(IVec3::new(150, 1, 20), ground);
+        let ship = game.ship(IVec3::new(8, 3, 8), Transform::from_xyz(0.0, 0.0, 0.0));
+        for _ in 0..5 {
+            game.app.update();
+        }
+        game.launch(ship, Vec3::X * 40.0);
+        let mut world = game.app.world_mut().entity_mut(ship);
+        world.get_mut::<Body>().unwrap().fast = fast;
+        for _ in 0..40 {
+            game.app.update();
+        }
+        game.at(ship).x
+    });
+    assert!(far[0] > 10.0 && (far[0] - far[1]).abs() < 0.5, "{far:?}");
+}
+
+/// Opens a ramp of blocks that is hinged to the edge of a ship, and says how
+/// far it gets, in degrees.
+fn ramp(collide_beyond: f32, wall: bool) -> f32 {
+    let mut game = no_gravity();
+    let ship = game.ship(IVec3::new(12, 1, 3), Transform::IDENTITY);
+    let mut blocks = game.blocks(ship);
+    let hinge = [IVec3::new(1, 1, 0), IVec3::new(1, 1, 2)];
+    blocks.fill(hinge[0], hinge[1], "stone").unwrap();
+    if wall {
+        let wall = [IVec3::new(6, 1, 0), IVec3::new(6, 5, 2)];
+        blocks.fill(wall[0], wall[1], "stone").unwrap();
+    }
+    let arm = game.ship(IVec3::new(1, 6, 1), Transform::from_xyz(1.0, 2.0, 1.0));
+    let joint = Joint {
+        joint: JointKind::Hinge {
+            axis: [0.0, 0.0, 1.0],
+            limits: [-90.0, 90.0],
+        },
+        anchor: [0.5, 0.0, 0.5],
+        motor_speed: 60.0,
+        motor_force: 5000.0,
+        motor_target: Some(-80.0),
+        collide: true,
+        collide_beyond,
+        ..Joint::default()
+    };
+    let mut arm_entity = game.app.world_mut().entity_mut(arm);
+    arm_entity.insert((joint, ChildOf(ship)));
+    for _ in 0..50 {
+        game.app.update();
+    }
+    hinge_angle(&game, arm)
+}
+
+#[test]
+fn a_hinge_between_blocks_turns_and_its_far_ends_still_touch() {
+    let (jammed, open, stopped) = (ramp(0.0, false), ramp(0.75, false), ramp(0.75, true));
+    assert!(jammed.abs() < 15.0, "{jammed}");
+    assert!((open.abs() - 80.0).abs() < 1.0, "{open}");
+    assert!((40.0..70.0).contains(&stopped.abs()), "{stopped}");
+}
+
+#[test]
+fn what_is_tied_to_a_fast_ship_stops_with_it() {
+    let mut game = no_gravity();
+    let floor = Transform::from_xyz(-10.0, 0.0, -10.0);
+    game.grid(IVec3::new(24, 1, 24), floor);
+    let ship = game.ship(IVec3::new(4, 1, 4), Transform::from_xyz(0.0, 9.7, 0.0));
+    let mast = game.ship(IVec3::new(1, 5, 1), Transform::from_xyz(1.0, 1.0, 1.0));
+    let mut tied = game.app.world_mut().entity_mut(mast);
+    tied.insert((Joint::default(), ChildOf(ship)));
+    game.app.update();
+    for e in [ship, mast] {
+        let mut part = game.app.world_mut().entity_mut(e);
+        part.get_mut::<Velocity>().unwrap().linear = Vec3::Y * -50.0;
+    }
+    game.launch(ship, Vec3::Y * -50.0);
+    for _ in 0..20 {
+        game.app.update();
+        near(game.at(mast), Vec3::new(1.0, 1.0, 1.0), 0.3);
+        assert!(game.at(ship).y > 0.3, "{}", game.at(ship));
+    }
+}
+
+/// Out there the ground is never loaded.
+#[test]
+fn what_is_tied_to_a_ship_waits_for_the_ground_with_it() {
+    let mut game = space();
+    game.ground();
+    let start = Transform::from_xyz(400.0, 80.0, 0.0);
+    let ship = game.ship(IVec3::new(4, 1, 4), start);
+    let mut above = ship;
+    let mut arms = Vec::new();
+    for _ in 0..2 {
+        let e = game
+            .app
+            .world_mut()
+            .spawn((
+                Transform::from_xyz(0.0, 2.0, 0.0),
+                Collider::cuboid(1.0, 1.0, 1.0),
+                Body::default(),
+                Joint::default(),
+                ChildOf(above),
+            ))
+            .id();
+        arms.push(e);
+        above = e;
+    }
+    for _ in 0..20 {
+        game.app.update();
+    }
+    near(game.at(ship), start.translation, 0.05);
+    for arm in arms {
+        near(game.at(arm), Vec3::Y * 2.0, 0.05);
+    }
 }

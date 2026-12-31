@@ -483,6 +483,11 @@ pub struct Joint {
     pub motor_target: Option<f32>,
     /// Whether the two bump into each other.
     pub collide: bool,
+    /// With `collide`, how far from the joint they start to: from the line
+    /// that a hinge turns around or a slider moves along, or from where others
+    /// are tied. Edges next to a hinge would jam it otherwise: 0.75 is enough
+    /// for doors and ramps one unit thick.
+    pub collide_beyond: f32,
     /// How the body is turned on the other one where the joint's angles are 0.
     /// Without it that is how it is turned when the joint is made. With it, a
     /// door can start half open.
@@ -508,6 +513,7 @@ impl Default for Joint {
             motor_force: 0.0,
             motor_target: None,
             collide: false,
+            collide_beyond: 0.0,
             rest: None,
         }
     }

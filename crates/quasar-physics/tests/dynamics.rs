@@ -400,3 +400,36 @@ fn exact_fixed_step_accumulation_does_not_drift() {
     assert_eq!(report.steps, 2);
     assert_eq!(world.fixed_steps(), before + 2);
 }
+
+/// Opens a door as thick as its frame, and says how far it turns.
+#[cfg(feature = "dim2")]
+fn door(beyond: f32) -> f32 {
+    use quasar_physics::dim2::{PhysicsWorld, WorldConfig};
+    use quasar_physics::rapier2d::prelude::*;
+    let mut world = PhysicsWorld::new(WorldConfig {
+        gravity: [0.0; 2],
+        ..Default::default()
+    })
+    .unwrap();
+    let frame = world.insert_body(RigidBodyBuilder::fixed());
+    let leaf = world.insert_body(RigidBodyBuilder::dynamic().translation(Vector::new(2.0, 0.0)));
+    world.insert_collider(ColliderBuilder::cuboid(1.0, 0.5), Some(frame));
+    world.insert_collider(ColliderBuilder::cuboid(1.0, 0.5), Some(leaf));
+    let joint = RevoluteJointBuilder::new()
+        .local_anchor1(Vector::new(1.0, 0.0))
+        .local_anchor2(Vector::new(-1.0, 0.0))
+        .motor_velocity(1.0, 50.0);
+    let joint = world.insert_impulse_joint(frame, leaf, joint);
+    world.collide_beyond(joint, beyond);
+    for _ in 0..90 {
+        world.step_fixed();
+    }
+    world.raw().bodies[leaf].rotation().angle()
+}
+
+#[cfg(feature = "dim2")]
+#[test]
+fn a_door_as_thick_as_its_frame_opens() {
+    let (jammed, open) = (door(0.0), door(0.75));
+    assert!(jammed < 0.3 && open > 1.0, "{jammed} {open}");
+}
