@@ -139,6 +139,16 @@ pub struct PassOutput {
     pub blend: Option<BlendState>,
 }
 
+/// The depth that a pass writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassDepth {
+    /// An external with a depth format.
+    pub name: String,
+    /// How the new depth has to compare with what is there for the pass to
+    /// replace a pixel, colors included.
+    pub compare: CompareFunction,
+}
+
 /// Which way clip-space Y points for a vertex program.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ClipY {
@@ -213,6 +223,8 @@ pub struct GamePass {
     pub bindings: Vec<PassBinding>,
     /// In location order.
     pub outputs: Vec<PassOutput>,
+    /// See [`depth`](Self::depth).
+    pub depth: Option<PassDepth>,
     /// Vertices drawn, as a triangle list. The built-in vertex program
     /// needs 3.
     pub vertices: u32,
@@ -258,6 +270,7 @@ impl GamePass {
             program,
             bindings: Vec::new(),
             outputs: Vec::new(),
+            depth: None,
             vertices: 3,
             clip_y: ClipY::Up,
             within: Vec::new(),
@@ -274,7 +287,9 @@ impl GamePass {
     /// Lets [`GamePasses::record_frame`](super::GamePasses::record_frame) draw
     /// it into the frame's open render pass if that has these formats. The
     /// pass draws to the outputs first, in the same order, and may have more
-    /// colors and a depth, which stay as they are. It has one sample per pixel.
+    /// colors and a depth, which stay as they are. A pass that writes
+    /// [`depth`](Self::depth) needs one that has the same. It has one sample
+    /// per pixel.
     ///
     /// Each of them is one more pipeline to compile. Add as many as you need.
     pub fn within(mut self, formats: PassFormats) -> Self {
@@ -346,6 +361,46 @@ impl GamePass {
     /// [`BLEND_ADD_ALPHA`], `BlendState::ALPHA_BLENDING` or any other.
     pub fn blended(self, name: impl Into<String>, blend: BlendState) -> Self {
         self.output_to(name, Side::Back, Some(blend))
+    }
+    /// Also writes the depth of an external, to put things into a scene that
+    /// has one: another picture with a depth, or shapes that the program works
+    /// out. The program says how deep each pixel is with
+    /// `@builtin(frag_depth)` (GLSL's `gl_FragDepth`). Where that compares as
+    /// asked with what is there, it is written along with the outputs; the
+    /// other pixels stay as they are. `discard` leaves pixels out too. A pass
+    /// with a depth needs no output.
+    ///
+    /// The pass can't read the same texture; see
+    /// [`DepthCopier`](quasar_frame::DepthCopier). The view that the game gives
+    /// for it is of all of the texture, also of its stencil, which stays as it
+    /// is.
+    ///
+    /// ```
+    /// # use quasar_render_graph::passes::*;
+    /// # use vulkanic_gal::CompareFunction;
+    /// // Distant land, drawn into textures of its own, goes behind the scene.
+    /// let land = "
+    ///     @group(0) @binding(0) var color: texture_2d<f32>;
+    ///     @group(0) @binding(1) var depth: texture_depth_2d;
+    ///     struct Out {
+    ///         @location(0) color: vec4<f32>,
+    ///         @builtin(frag_depth) depth: f32,
+    ///     }
+    ///     @fragment
+    ///     fn fs(@builtin(position) at: vec4<f32>) -> Out {
+    ///         let p = vec2<i32>(at.xy);
+    ///         return Out(textureLoad(color, p, 0), textureLoad(depth, p, 0));
+    ///     }";
+    /// GamePass::new("land", PassShader::wgsl(land, "fs"))
+    ///     .texture(0, 0, "land color", PassSampler::NEAREST)
+    ///     .texture(0, 1, "land depth", PassSampler::NEAREST)
+    ///     .output_over("scene")
+    ///     .depth("scene depth", CompareFunction::Less);
+    /// ```
+    pub fn depth(mut self, name: impl Into<String>, compare: CompareFunction) -> Self {
+        let name = name.into();
+        self.depth = Some(PassDepth { name, compare });
+        self
     }
     /// Clears an output each time the pass runs: a ping-pong target's back
     /// side.

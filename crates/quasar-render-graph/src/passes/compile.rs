@@ -205,6 +205,7 @@ impl GamePasses {
             if desc.vertex.is_some()
                 || !desc.bindings.is_empty()
                 || !desc.outputs.is_empty()
+                || desc.depth.is_some()
                 || !desc.within.is_empty()
             {
                 return Err(error(
@@ -220,6 +221,7 @@ impl GamePasses {
                 images: Vec::new(),
                 blocks: Vec::new(),
                 outputs: Vec::new(),
+                depth: None,
                 within: Vec::new(),
                 stores: false,
                 step: desc.step,
@@ -310,11 +312,21 @@ impl GamePasses {
                 Ok((texture, side_of(&self.targets, texture, o.side)))
             })
             .collect::<GraphicsResult<Vec<_>>>()?;
+        let depth = match &desc.depth {
+            Some(depth) => {
+                let texture = self.names.get(&depth.name)?;
+                if !self.format(texture).has_depth_aspect() {
+                    return Err(error(format!("`{}` has no depth format", depth.name)));
+                }
+                Some(texture)
+            }
+            None => None,
+        };
         match &stages {
-            Stages::Draw(..) if outputs.is_empty() => {
+            Stages::Draw(..) if outputs.is_empty() && depth.is_none() => {
                 return Err(error("a pass needs an output"));
             }
-            Stages::Compute(_) if !outputs.is_empty() => {
+            Stages::Compute(_) if !outputs.is_empty() || depth.is_some() => {
                 return Err(error("a compute pass writes images, not outputs"));
             }
             _ => {}
@@ -334,14 +346,16 @@ impl GamePasses {
         }
         for formats in &desc.within {
             let own = outputs.iter().map(|(texture, _)| self.format(*texture));
-            if outputs.is_empty()
+            let depth = depth.map(|texture| self.format(texture));
+            if (outputs.is_empty() && depth.is_none())
+                || (depth.is_some() && depth != formats.depth)
                 || formats.samples != 1
                 || outputs.len() > formats.colors.len()
                 || !own.zip(&formats.colors).all(|(own, open)| own == *open)
             {
                 return Err(error(
-                    "a render pass that it draws within has to begin with its outputs \
-                     and have one sample per pixel",
+                    "a render pass that it draws within has to begin with its outputs, \
+                     have the depth that it writes and one sample per pixel",
                 ));
             }
         }
@@ -380,6 +394,9 @@ impl GamePasses {
                 ) => {
                     let texture = self.names.get(name).map_err(what)?;
                     self.check_read(texture, *side, &outputs).map_err(what)?;
+                    if depth == Some(texture) {
+                        return Err(what(error("the pass reads the depth it writes")));
+                    }
                     let sampled = matches!(source, Some(BindingSource::Texture { .. }));
                     let bound = match used.resource {
                         ShaderResource::Texture { .. } if sampled => {
@@ -501,13 +518,14 @@ impl GamePasses {
                     })
                 });
                 let targets: Vec<_> = color_targets.iter().cloned().chain(left_alone).collect();
-                match pipeline(gpu, &desc, &layout, &stages, &targets, Some(formats), cache) {
+                match pipeline(gpu, &desc, &layout, &stages, &targets, formats.depth, cache) {
                     Pipeline::Draw(pipeline, _) => Some((formats.clone(), pipeline)),
                     _ => None,
                 }
             });
             let within: Vec<_> = within.collect();
-            let own = pipeline(gpu, &desc, &layout, &stages, &color_targets, None, cache);
+            let own = depth.map(|texture| self.format(texture));
+            let own = pipeline(gpu, &desc, &layout, &stages, &color_targets, own, cache);
             (groups, own, within)
         })?;
         let pass = Pass {
@@ -520,6 +538,7 @@ impl GamePasses {
             images,
             blocks,
             outputs,
+            depth,
             within,
             step: desc.step,
         };
@@ -604,7 +623,7 @@ fn pipeline(
     layout: &PipelineLayout,
     stages: &Stages,
     targets: &[Option<ColorTargetState>],
-    within: Option<&PassFormats>,
+    depth: Option<TextureFormat>,
     cache: Option<&PipelineCache>,
 ) -> Pipeline {
     let label = pass.name.as_str();
@@ -632,15 +651,16 @@ fn pipeline(
             buffers: &[],
         },
         primitive: PrimitiveState::default(),
-        depth_stencil: within
-            .and_then(|open| open.depth)
-            .map(|format| DepthStencilState {
-                format,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
+        depth_stencil: depth.map(|format| DepthStencilState {
+            format,
+            depth_write_enabled: Some(pass.depth.is_some()),
+            depth_compare: Some(match &pass.depth {
+                Some(depth) => depth.compare,
+                None => CompareFunction::Always,
             }),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
         multisample: Default::default(),
         fragment: Some(FragmentState {
             module: &fragment.module,
