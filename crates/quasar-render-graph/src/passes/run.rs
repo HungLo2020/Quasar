@@ -214,6 +214,7 @@ impl GamePasses {
                     let used = pass.reads.iter().map(|r| r.0);
                     let used = used.chain(pass.images.iter().map(|i| i.texture));
                     let used = used.chain(pass.outputs.iter().map(|o| o.0));
+                    let used = used.chain(pass.depth);
                     // Checked just now.
                     let clears = pass.step.clears.iter();
                     let used = used.chain(clears.filter_map(|c| self.names.get(&c.name).ok()));
@@ -296,6 +297,9 @@ impl GamePasses {
                 TextureRef::External(i) => given.textures[i].expect("checked"),
             };
             steps.draws_to(&[view], None);
+        }
+        if let Some(TextureRef::External(i)) = pass.depth {
+            steps.draws_to(&[], given.textures[i]);
         }
     }
 
@@ -399,6 +403,7 @@ impl GamePasses {
                 attachment(view_of(*output), clear.map(|(_, clear)| clear.color))
             })
             .collect();
+        let depth = pass.depth.map(|texture| view_of((texture, Side::Front)));
         if let Pipeline::Draw(pipeline, vertices) = &pass.pipeline {
             let copy = |(texture, side): &(TextureRef, Side)| match texture {
                 TextureRef::Target(i) => (*texture, self.targets[*i].index(*side)),
@@ -421,7 +426,8 @@ impl GamePasses {
                     let is_first = ours.eq(frame.colors.iter().take(outputs.len()));
                     let mut within = pass.within.iter();
                     let made = within.find(|(formats, _)| frame.has_formats(formats));
-                    let (_, pipeline) = made.filter(|_| is_first && !is_read)?;
+                    let is_same = depth.is_none() || depth == frame.depth.as_ref();
+                    let (_, pipeline) = made.filter(|_| is_first && is_same && !is_read)?;
                     Some((pipeline, frame.size()?))
                 });
             let draw = |rp: &mut RenderPass<'_>, pipeline: &RenderPipeline, joins: bool| {
@@ -441,7 +447,10 @@ impl GamePasses {
             } else {
                 let joins = !clears
                     && open.as_ref().is_some_and(|open| {
-                        open.outputs == outputs && !open.stores && !pass.stores
+                        open.outputs == outputs
+                            && open.depth == pass.depth
+                            && !open.stores
+                            && !pass.stores
                     });
                 if !joins {
                     // The one before ends here.
@@ -455,13 +464,24 @@ impl GamePasses {
                             .begin_render_pass(&RenderPassDescriptor {
                                 label: Some(&pass.name),
                                 color_attachments: &attachments,
-                                depth_stencil_attachment: None,
+                                depth_stencil_attachment: depth.map(|view| {
+                                    RenderPassDepthStencilAttachment {
+                                        view,
+                                        depth_ops: Some(Operations {
+                                            load: LoadOp::Load,
+                                            store: StoreOp::Store,
+                                        }),
+                                        // As it is.
+                                        stencil_ops: None,
+                                    }
+                                }),
                                 timestamp_writes: None,
                                 occlusion_query_set: None,
                                 multiview_mask: None,
                             })
                             .forget_lifetime(),
                         outputs,
+                        depth: pass.depth,
                         stores: pass.stores,
                     })
                     .pass;
@@ -513,6 +533,7 @@ impl GamePasses {
         }
 
         written.extend(pass.outputs.iter().map(|o| o.0));
+        written.extend(pass.depth);
         written.extend(pass.images.iter().filter(|i| i.written).map(|i| i.texture));
         for name in &pass.step.flips {
             let target = &mut self.targets[self.names.target(name).expect("checked")];

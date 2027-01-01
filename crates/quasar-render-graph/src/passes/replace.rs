@@ -18,6 +18,7 @@ pub(super) struct Origin {
     within: Vec<PassFormats>,
     bindings: Vec<PassBinding>,
     outputs: Vec<PassOutput>,
+    depth: Option<PassDepth>,
     /// What is behind each name in the bindings and outputs.
     named: Vec<Named>,
 }
@@ -155,6 +156,7 @@ impl GamePasses {
             BindingSource::Sampler(_) => Named::Nothing,
         });
         let outputs = pass.outputs.iter().map(|output| texture(&output.name));
+        let depth = pass.depth.iter().map(|depth| texture(&depth.name));
         let (program, compute) = match &pass.program {
             PassProgram::Fragment(shader) => (Some(number(shader)), false),
             PassProgram::Compute(shader) => (Some(number(shader)), true),
@@ -167,9 +169,10 @@ impl GamePasses {
             vertices: pass.vertices,
             clip_y: pass.clip_y,
             within: pass.within.clone(),
-            named: bindings.chain(outputs).collect(),
+            named: bindings.chain(outputs).chain(depth).collect(),
             bindings: pass.bindings.clone(),
             outputs: pass.outputs.clone(),
+            depth: pass.depth.clone(),
         }
     }
 
@@ -189,7 +192,7 @@ impl GamePasses {
         let reads = pass.reads.iter_mut().map(|read| &mut read.0);
         let images = pass.images.iter_mut().map(|image| &mut image.texture);
         let outputs = pass.outputs.iter_mut().map(|output| &mut output.0);
-        for texture in reads.chain(images).chain(outputs) {
+        for texture in reads.chain(images).chain(outputs).chain(&mut pass.depth) {
             place(texture)?;
         }
         for block in &mut pass.blocks {

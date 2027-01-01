@@ -98,8 +98,8 @@ mod run;
 
 pub use desc::{
     BLEND_ADD, BLEND_ADD_ALPHA, BindingSource, ClipY, GamePass, GamePassesDesc, PassBinding,
-    PassBuffer, PassClear, PassExternal, PassOutput, PassProgram, PassShader, PassStep, PassTarget,
-    ShaderCode, Side, TargetSize,
+    PassBuffer, PassClear, PassDepth, PassExternal, PassOutput, PassProgram, PassShader, PassStep,
+    PassTarget, ShaderCode, Side, TargetSize,
 };
 pub use quasar_frame::{PassFormats, PassSampler};
 
@@ -261,6 +261,8 @@ struct Pass {
     images: Vec<Image>,
     blocks: Vec<Block>,
     outputs: Vec<(TextureRef, Side)>,
+    /// The external whose depth it writes.
+    depth: Option<TextureRef>,
     /// For drawing in passes that are open, see [`GamePass::within`].
     within: Vec<(PassFormats, RenderPipeline)>,
     /// Whether it uses storage textures, or writes to buffers.
@@ -274,6 +276,7 @@ struct OpenPass {
     pass: RenderPass<'static>,
     /// What it draws into: each texture and which of its copies.
     outputs: Vec<(TextureRef, usize)>,
+    depth: Option<TextureRef>,
     /// What this step stored may be read by the next, which takes a new pass.
     stores: bool,
 }

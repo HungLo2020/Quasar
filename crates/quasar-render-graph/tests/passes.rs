@@ -916,6 +916,128 @@ fn steps_draw_into_the_frames_open_pass() {
     assert!(wrong(&|formats| formats.samples = 4));
 }
 
+/// A picture with a depth goes into a scene that has one.
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_pass_writes_depth() {
+    let gpu = Gpu::headless().unwrap();
+    // Red on the left at a depth of 0.25, and on the right at 0.75.
+    let split = |color: bool| {
+        let (field, value) = match color {
+            true => (
+                "@location(0) color: vec4<f32>,",
+                "vec4(1.0, 0.0, 0.0, 1.0), ",
+            ),
+            false => ("", ""),
+        };
+        let source = format!(
+            "struct Out {{ {field} @builtin(frag_depth) depth: f32 }}
+            @fragment fn fs(@builtin(position) at: vec4<f32>) -> Out {{
+                return Out({value}select(0.75, 0.25, at.x < 8.0));
+            }}"
+        );
+        PassShader::wgsl(source, "fs")
+    };
+    // Green where the depth is less than a half.
+    let near = "@group(0) @binding(0) var depth: texture_depth_2d;
+        @fragment fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+            let d = textureLoad(depth, vec2<i32>(at.xy), 0);
+            return vec4(0.0, select(0.0, 1.0, d < 0.45), select(0.0, 1.0, d > 0.55), 1.0);
+        }";
+    let show = GamePass::new("show", PassShader::wgsl(near, "fs"))
+        .texture(0, 0, "read", PassSampler::NEAREST)
+        .output("shown");
+    const LESS: CompareFunction = CompareFunction::Less;
+    for format in [
+        TextureFormat::Depth32Float,
+        TextureFormat::Depth24PlusStencil8,
+    ] {
+        let formats = PassFormats {
+            colors: vec![RGBA8],
+            depth: Some(format),
+            samples: 1,
+        };
+        let desc = |pass: GamePass| GamePassesDesc {
+            name: "land".into(),
+            externals: vec![
+                PassExternal::new("out", RGBA8),
+                PassExternal::new("shown", RGBA8),
+                PassExternal::new("depth", format),
+                PassExternal::new("read", format),
+            ],
+            passes: vec![pass.within(formats.clone()), show.clone()],
+            ..Default::default()
+        };
+        // What the pass left of green at a depth of 0.5, left and right, and
+        // the depths there; and how many render passes it took.
+        let run = |pass: GamePass, in_frame: bool| {
+            let mut passes = GamePasses::new(&gpu, desc(pass)).unwrap();
+            let [out, shown] = [0, 1].map(|_| texture(&gpu, RGBA8));
+            let depth = texture(&gpu, format);
+            let [out_view, shown_view, depth_view] = [&out, &shown, &depth].map(view);
+            let read = depth.create_view(&TextureViewDescriptor {
+                aspect: TextureAspect::DepthOnly,
+                ..Default::default()
+            });
+            let views = [
+                ("out", &out_view),
+                ("shown", &shown_view),
+                ("depth", &depth_view),
+                ("read", &read),
+            ];
+            let snapshot = RenderSnapshot::new(0);
+            let record = |frame: &mut FrameRecorder<'_>| {
+                let green = Some(color(0.0, 1.0, 0.0, 1.0));
+                frame.clear_into(&[(&out_view, green)], Some((&depth_view, Some(0.5))));
+                if !in_frame {
+                    frame.encoder();
+                }
+                passes.record_frame(frame, SIZE, &views, &[])
+            };
+            let work = validation_scope(&gpu, || {
+                FrameRecorder::without_target(&gpu, &snapshot, record)
+            });
+            gpu.queue.submit(work.unwrap().unwrap().commands);
+            gpu.wait().unwrap();
+            let both = |texture: &Texture| [2, 12].map(|x| pixel(&gpu, texture, x, 3));
+            (both(&out), both(&shown), passes.render_passes())
+        };
+        let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
+        let land = |compare| {
+            let land = GamePass::new("land", split(true));
+            land.output_over("out").depth("depth", compare)
+        };
+        for in_frame in [true, false] {
+            let took = if in_frame { 1 } else { 2 };
+            // In front only on the left, where its depth counts from then on.
+            let all = run(land(LESS), in_frame);
+            assert_eq!(all, ([red, green], [green, [0, 0, 0, 255]], took));
+            let all = run(land(CompareFunction::Always), in_frame);
+            assert_eq!(all, ([red, red], [green, blue], took));
+        }
+        // Depth alone.
+        let alone = GamePass::new("land", split(false)).depth("depth", CompareFunction::Always);
+        let mut own = GamePasses::new(&gpu, desc(alone.clone())).unwrap();
+        assert!(own.run(&gpu, SIZE, &[]).is_err(), "no view was given");
+        assert_eq!(run(alone, false), ([green; 2], [green, blue], 2));
+
+        let message = |pass: GamePass| match GamePasses::new(&gpu, desc(pass)) {
+            Ok(_) => String::new(),
+            Err(e) => e.to_string(),
+        };
+        assert_eq!(message(land(LESS)), "");
+        assert!(message(land(LESS).depth("out", LESS)).contains("no depth format"));
+        assert!(message(land(LESS).depth("gone", LESS)).contains("is named `gone`"));
+        let mut reads = show.clone().output_over("out").depth("read", LESS);
+        reads.outputs.remove(0);
+        reads.name = "reads".into();
+        assert!(message(reads).contains("reads the depth it writes"));
+        let mut other = desc(land(LESS));
+        other.passes[0].within[0].depth = None;
+        assert!(GamePasses::new(&gpu, other).is_err(), "another depth");
+    }
+}
+
 /// Programs are compiled on several threads.
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]

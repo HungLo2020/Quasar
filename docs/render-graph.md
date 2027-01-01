@@ -403,6 +403,40 @@ GamePass::step("begin")
 Textures of the same size are cleared together, as many in one render pass as the
 graphics card allows.
 
+### Writing depth
+
+A pass can put another picture into a scene, such as distant land that you draw into
+textures of its own. Then later draws and effects have to know how deep it is. Name the
+depth texture with `depth`, and let the program say the depth of each pixel. Where it is
+in front of what is there, its color and depth replace that:
+
+```rust
+use quasar::gal::CompareFunction;
+use quasar::render_graph::passes::{GamePass, PassSampler, PassShader};
+
+let land = "
+    @group(0) @binding(0) var color: texture_2d<f32>;
+    @group(0) @binding(1) var depth: texture_depth_2d;
+    struct Out {
+        @location(0) color: vec4<f32>,
+        @builtin(frag_depth) depth: f32,
+    }
+    @fragment
+    fn fs(@builtin(position) at: vec4<f32>) -> Out {
+        let p = vec2<i32>(at.xy);
+        return Out(textureLoad(color, p, 0), textureLoad(depth, p, 0));
+    }";
+GamePass::new("land", PassShader::wgsl(land, "fs"))
+    .texture(0, 0, "land color", PassSampler::NEAREST)
+    .texture(0, 1, "land depth", PassSampler::NEAREST)
+    .output_over("scene")
+    .depth("scene depth", CompareFunction::Less);
+```
+
+`scene depth` is an external with a depth format. A pass can also write only depth, without
+an output. If the two pictures have different near and far planes, convert the depth in the
+program. A pass can't read the depth texture that it writes.
+
 ### Compute passes
 
 `GamePass::compute` runs a compute program, for things like light that spreads
