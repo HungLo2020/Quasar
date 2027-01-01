@@ -9,6 +9,7 @@ use std::time::Instant;
 use std::{
     sync::{
         Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
     time::Duration,
@@ -361,6 +362,57 @@ fn loader_replacement_on_the_worker_supersedes_only_affected_results() {
     assert!(!now.is_stale(revision) && !new_child.is_stale(revision));
     assert!(!other.is_stale(revision));
     assert_eq!(other.handle.id(), load("other").handle.id());
+}
+
+#[test]
+fn an_answer_comes_after_the_revision_it_belongs_to() {
+    /// An answer nobody waits for any more is dropped where it would have
+    /// been sent: it writes down which revision is public at that moment.
+    struct Seen(Arc<AsyncAssetServer>, Arc<AtomicU64>);
+    impl Drop for Seen {
+        fn drop(&mut self) {
+            self.1.store(self.0.revision(), Ordering::SeqCst);
+        }
+    }
+    const LONG: Duration = Duration::from_secs(20);
+    let mut server = AssetServer::new();
+    server.register(BytesLoader);
+    let server = Arc::new(AsyncAssetServer::new(server, AsyncConfig::default()).unwrap());
+    let (open, gate) = mpsc::channel();
+    let seen = Arc::new(AtomicU64::new(u64::MAX));
+    let answer = Seen(Arc::clone(&server), Arc::clone(&seen));
+    let task = server.run(move |server| {
+        gate.recv().unwrap();
+        server.clear_cache();
+        answer
+    });
+    drop(task.unwrap());
+    open.send(()).unwrap();
+    server.run(|_| ()).unwrap().wait(LONG).unwrap().unwrap();
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+
+    // Jobs that fail after they changed something, and the other kinds.
+    for round in 0..200 {
+        let before = server.revision();
+        let mut panicking = server
+            .run(|server| {
+                server.clear_cache();
+                panic!("after a change");
+            })
+            .unwrap();
+        let panicked: Result<(), _> = panicking.wait(LONG).unwrap();
+        assert!(panicked.is_err());
+        assert_eq!(server.revision(), before + 1, "round {round}");
+        let mut reload = server.reload::<BytesLoader>("missing", true).unwrap();
+        assert!(reload.wait(LONG).unwrap().is_err());
+        assert_eq!(server.revision(), before + 2, "round {round}");
+        let mut dropped = server.invalidate("missing", true).unwrap();
+        let report = dropped.wait(LONG).unwrap().unwrap();
+        assert_eq!(
+            (report.revision, server.revision()),
+            (before + 3, before + 3)
+        );
+    }
 }
 
 #[test]

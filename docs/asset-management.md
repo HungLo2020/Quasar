@@ -198,6 +198,9 @@ Loads run one after another. The queue holds 64 requests, and `load` fails with
 cancels it if it hasn't started. `assets.run(|server| ...)` runs any other work on the
 server's thread, for example a `remount`.
 
+To see whether an asset you got has been dropped since, ask `loaded.is_stale(assets.revision())`.
+What a request changed is in `revision()` as soon as the request has its answer.
+
 ### Reloading changed files
 
 The `hot-reload` feature adds `AssetWatcher`, which reports files that changed. You

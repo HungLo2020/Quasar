@@ -18,7 +18,36 @@ use std::{
     time::Duration,
 };
 
-type Job = Box<dyn FnOnce(&mut AssetServer) + Send + 'static>;
+type Job = Box<dyn FnOnce(&mut AssetServer, &AtomicU64) + Send + 'static>;
+
+/// A job that does `work` and sends what it returns, and where that arrives.
+fn answered<T: Send + 'static>(
+    work: impl FnOnce(&mut AssetServer) -> T + Send + 'static,
+) -> (Job, Answer<T>) {
+    let (sender, receiver) = sync_channel(1);
+    let job = move |server: &mut AssetServer, revision: &AtomicU64| {
+        // The revision is out before the answer is, also if `work` panics:
+        // the sender, whose end is the answer then, goes after this block.
+        let answer = {
+            let publish = Publish { server, revision };
+            work(&mut *publish.server)
+        };
+        let _ = sender.send(answer);
+    };
+    (Box::new(job), Answer(receiver))
+}
+
+/// Makes the server's revision public when dropped.
+struct Publish<'a> {
+    server: &'a mut AssetServer,
+    revision: &'a AtomicU64,
+}
+impl Drop for Publish<'_> {
+    fn drop(&mut self) {
+        self.revision
+            .store(self.server.revision(), Ordering::Release);
+    }
+}
 
 /// The one answer of a job.
 struct Answer<T>(Receiver<T>);
@@ -180,8 +209,7 @@ impl AsyncAssetServer {
                     // A loader that panics fails its own request: the job's
                     // sender is dropped with it. The server only caches what
                     // a loader returned.
-                    let _ = catch_unwind(AssertUnwindSafe(|| job(&mut server)));
-                    worker_revision.store(server.revision(), Ordering::Release);
+                    let _ = catch_unwind(AssertUnwindSafe(|| job(&mut server, &worker_revision)));
                 }
             })
             .map_err(|error| {
@@ -198,6 +226,8 @@ impl AsyncAssetServer {
             queue_capacity: config.queue_capacity,
         })
     }
+    /// The server's [`revision`](AssetServer::revision) after the last finished
+    /// job. Once a request has its answer, what it changed is counted here.
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Acquire)
     }
@@ -221,22 +251,19 @@ impl AsyncAssetServer {
     ) -> Result<AsyncRequest<L::Asset>, AssetError> {
         let path = AssetPath::parse(path)?;
         let id = self.next_request.fetch_add(1, Ordering::Relaxed).max(1);
-        let (sender, receiver) = sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = Arc::clone(&cancelled);
         let worker_path = path.clone();
         let submitted_revision = self.revision();
-        let job: Job = Box::new(move |server| {
-            let result = run_load::<L>(server, name, &worker_path, &worker_cancelled);
-            let _ = sender.send(result);
-        });
+        let (job, answer) =
+            answered(move |server| run_load::<L>(server, name, &worker_path, &worker_cancelled));
         self.enqueue(job, &path)?;
         Ok(AsyncRequest {
             id,
             path,
             submitted_revision,
             cancelled,
-            answer: Answer(receiver),
+            answer,
         })
     }
     /// Invalidates a path (and optionally dependents) then loads it again. The
@@ -249,27 +276,20 @@ impl AsyncAssetServer {
     ) -> Result<AsyncRequest<L::Asset>, AssetError> {
         let path = AssetPath::parse(path)?;
         let id = self.next_request.fetch_add(1, Ordering::Relaxed).max(1);
-        let (sender, receiver) = sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = Arc::clone(&cancelled);
         let worker_path = path.clone();
         let submitted_revision = self.revision();
-        let job: Job = Box::new(move |server| {
+        let (job, answer) = answered(move |server| {
             if worker_cancelled.load(Ordering::Acquire) {
-                let _ = sender.send(Err(cancelled_error(&worker_path)));
-                return;
+                return Err(cancelled_error(&worker_path));
             }
-            let result = server.invalidate(&worker_path, cascade).and_then(|report| {
-                if worker_cancelled.load(Ordering::Acquire) {
-                    return Err(cancelled_error(&worker_path));
-                }
-                server.load::<L>(&worker_path).map(|handle| AsyncLoaded {
-                    revision: handle.revision(),
-                    handle,
-                    invalidated: report.paths,
-                })
-            });
-            let _ = sender.send(result);
+            let report = server.invalidate(&worker_path, cascade)?;
+            let loaded = run_load::<L>(server, "", &worker_path, &worker_cancelled)?;
+            Ok(AsyncLoaded {
+                invalidated: report.paths,
+                ..loaded
+            })
         });
         self.enqueue(job, &path)?;
         Ok(AsyncRequest {
@@ -277,7 +297,7 @@ impl AsyncAssetServer {
             path,
             submitted_revision,
             cancelled,
-            answer: Answer(receiver),
+            answer,
         })
     }
     /// Queues cache invalidation without a typed reload.
@@ -288,17 +308,10 @@ impl AsyncAssetServer {
     ) -> Result<AsyncInvalidation, AssetError> {
         let path = AssetPath::parse(path)?;
         let id = self.next_request.fetch_add(1, Ordering::Relaxed).max(1);
-        let (sender, receiver) = sync_channel(1);
         let worker_path = path.clone();
-        let job: Job = Box::new(move |server| {
-            let _ = sender.send(server.invalidate(&worker_path, cascade));
-        });
+        let (job, answer) = answered(move |server| server.invalidate(&worker_path, cascade));
         self.enqueue(job, &path)?;
-        Ok(AsyncInvalidation {
-            id,
-            path,
-            answer: Answer(receiver),
-        })
+        Ok(AsyncInvalidation { id, path, answer })
     }
     /// Runs `job` with the server on the worker, after what was queued
     /// before: turn packs on or off ([`AssetServer::remount`]), list files,
@@ -307,15 +320,10 @@ impl AsyncAssetServer {
         &self,
         job: impl FnOnce(&mut AssetServer) -> R + Send + 'static,
     ) -> Result<AsyncTask<R>, AssetError> {
-        let (sender, receiver) = sync_channel(1);
-        let job: Job = Box::new(move |server| {
-            let _ = sender.send(job(server));
-        });
+        let (job, answer) = answered(job);
         self.send(job)
             .map_err(|(kind, message)| AssetError::new(kind, message))?;
-        Ok(AsyncTask {
-            answer: Answer(receiver),
-        })
+        Ok(AsyncTask { answer })
     }
     fn enqueue(&self, job: Job, path: &AssetPath) -> Result<(), AssetError> {
         self.send(job)
