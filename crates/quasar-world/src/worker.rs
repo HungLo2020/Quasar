@@ -561,6 +561,8 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
             state = self.shared.done.wait(state).expect("store worker");
         }
         match state.errors.first() {
+            // Of a sync, which is about no cell.
+            Some((level, _, error)) if level.is_empty() => Err(error.to_string()),
             Some((level, cell, error)) => Err(format!("{level} {cell}: {error}")),
             None => Ok(()),
         }

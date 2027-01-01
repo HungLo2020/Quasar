@@ -127,7 +127,7 @@ argument is the name of the level or dimension.
 | Store | |
 |---|---|
 | `RegionStore` | Packs 32×32 cells into one file. Use it for worlds with many cells. A crash during a write leaves the old cell intact, and what was synced also survives a power cut |
-| `DirStore` | One file per cell, easy to inspect |
+| `DirStore` | One file per cell, easy to inspect. The same holds for crashes and power cuts |
 | `MemoryStore` | For tests |
 
 `JsonCodec` works for any `serde` type. Implement `CellCodec` for a compact or
@@ -164,7 +164,11 @@ worker.flush()?;
 - A load always sees earlier saves, even if they haven't reached the disk.
 - Saving the same cell again before it is written replaces the waiting write. Loads go
   before writes. Use `WorkerOptions::ORDERED` if the store needs every write in order.
-- Failed writes are collected in `take_errors`, and `flush` returns the first one.
+- After `flush`, or `sync` on the store itself, what was saved and deleted also survives a
+  power cut. Windows and some network drives decide themselves when a new file's name is
+  on the disk, so there the last files can still be missing.
+- Failed writes are collected in `take_errors`, and `flush` returns the first one. If
+  `flush` itself couldn't finish, the next one tries again.
 - `save_value` keeps the value too, so loading it back soon needs no decoding.
 - `prefetch` starts loading many cells. `read_now` reads on the calling thread and can
   be used from several threads at once.

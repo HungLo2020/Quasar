@@ -12,6 +12,7 @@
 //!   read-your-writes, flush).
 
 pub mod cell;
+mod durable;
 pub mod graph;
 pub mod region;
 pub mod store;

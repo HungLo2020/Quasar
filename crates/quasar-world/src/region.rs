@@ -34,7 +34,8 @@
 //! once.
 
 use crate::cell::Cell;
-use crate::store::{CellStore, StoreError, level_dir, sync_dir, write_atomic};
+use crate::durable::{Folders, write_atomic};
+use crate::store::{CellStore, StoreError, level_dir};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -205,6 +206,7 @@ pub struct RegionStore {
     max_in_region: usize,
     open: BTreeMap<(String, [i32; 3]), Region>,
     max_open: usize,
+    folders: Folders,
 }
 
 fn corrupt(path: &Path, reason: &str) -> StoreError {
@@ -241,6 +243,7 @@ impl RegionStore {
             max_in_region: 255 * sector_size as usize,
             open: BTreeMap::new(),
             max_open: 64,
+            folders: Folders::default(),
         }
     }
 
@@ -309,10 +312,13 @@ impl RegionStore {
         let key = (level.to_owned(), r);
         if !self.open.contains_key(&key) {
             let path = self.region_path(level, r)?;
+            if create {
+                let level = path.parent().expect("level dir");
+                self.folders.enter(&self.root, level)?;
+            }
             let region = match self.open_file(&path, true)? {
                 Some(file) => self.read_region(file, &path)?,
                 None if create => {
-                    fs::create_dir_all(path.parent().expect("level dir"))?;
                     // One that a crash cut short.
                     if path.exists() {
                         fs::remove_file(&path)?;
@@ -322,15 +328,16 @@ impl RegionStore {
                 None => return Ok(None),
             };
             if self.open.len() >= self.max_open {
-                let (_, mut first) = self.open.pop_first().expect("open region");
-                first.sync()?;
+                let mut first = self.open.first_entry().expect("open region");
+                first.get_mut().sync()?;
+                first.remove();
             }
             self.open.insert(key.clone(), region);
         }
         Ok(self.open.get_mut(&key))
     }
 
-    fn create_region(&self, path: &Path) -> Result<Region, StoreError> {
+    fn create_region(&mut self, path: &Path) -> Result<Region, StoreError> {
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -351,9 +358,8 @@ impl RegionStore {
         header.resize((table * self.sector) as usize, 0);
         file.write_all(&header)?;
         file.sync_all()?;
-        let level = path.parent().expect("level dir");
-        sync_dir(level)?;
-        sync_dir(&self.root)?;
+        self.folders.change(path.parent().expect("level dir"));
+        self.folders.sync()?;
         Ok(Region {
             file,
             entries: vec![Entry::default(); self.shape.cells()],
@@ -497,9 +503,11 @@ impl CellStore for RegionStore {
         let overflow_path = self.overflow_path(level, cell)?;
         if overflow {
             // Written atomically before the entry points at it.
-            fs::create_dir_all(overflow_path.parent().expect("level dir"))?;
+            let folder = overflow_path.parent().expect("level dir");
+            self.folders.enter(&self.root, folder)?;
+            self.folders.change(folder);
             write_atomic(&overflow_path, bytes)?;
-            sync_dir(overflow_path.parent().expect("level dir"))?;
+            self.folders.sync()?;
         }
         let sector = self.sector;
         let (r, index) = self.shape.locate(cell);
@@ -596,6 +604,7 @@ impl CellStore for RegionStore {
     }
 
     fn sync(&mut self) -> Result<(), StoreError> {
+        self.folders.sync()?;
         for region in self.open.values_mut() {
             region.sync()?;
         }

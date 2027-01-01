@@ -5,11 +5,12 @@
 //! tests can use [`MemoryStore`]. Every listing is in cell order.
 
 use crate::cell::Cell;
+use crate::durable::{Folders, write_atomic};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
@@ -86,21 +87,13 @@ pub trait CellStore {
     fn delete(&mut self, level: &str, cell: Cell) -> Result<bool, StoreError>;
     /// Every stored cell of a level, in cell order.
     fn cells(&self, level: &str) -> Result<Vec<Cell>, StoreError>;
-    /// Makes every finished write durable (save points, shutdown). Stores
+    /// Makes every finished write and delete last through a power cut (save
+    /// points, shutdown). Before that they only last through a crash of the
+    /// game. After an error, another call tries again what is left. Stores
     /// that write durably at once keep the default, which does nothing.
     fn sync(&mut self) -> Result<(), StoreError> {
         Ok(())
     }
-}
-
-/// Makes the names in a directory durable: files that were created, renamed
-/// or removed in it. File data has its own `sync_all`. Does nothing where
-/// directories can't be synced (Windows).
-pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    fs::File::open(dir)?.sync_all()?;
-    let _ = dir;
-    Ok(())
 }
 
 /// The folder of a level, for a name that is safe to be one.
@@ -115,20 +108,6 @@ pub(crate) fn level_dir(root: &Path, level: &str) -> Result<PathBuf, StoreError>
         return Err(StoreError::BadLevelName(level.to_owned()));
     }
     Ok(root.join(level))
-}
-
-/// Writes a whole file so that a crash leaves the old one or the new one: a
-/// temporary file beside it, synced, then renamed over it.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    fs::rename(&tmp, path)
 }
 
 /// An in-memory store.
@@ -170,10 +149,16 @@ impl CellStore for MemoryStore {
 /// A directory store: `<root>/<level>/<x>.<y>.<z>.cell`, written atomically
 /// (temporary file, then rename). [`with_extension`](Self::with_extension)
 /// names the files after what is in them, such as `json`.
+///
+/// A crash of the game leaves the old cell or the new one. After
+/// [`CellStore::sync`], writes, deletes and the folders made for them last
+/// through a power cut too, except on Windows and on file systems that can't
+/// sync a folder: there the system decides when a name is on the disk.
 #[derive(Debug, Clone)]
 pub struct DirStore {
     root: PathBuf,
     extension: String,
+    folders: Folders,
 }
 
 impl DirStore {
@@ -181,6 +166,7 @@ impl DirStore {
         Self {
             root: root.into(),
             extension: "cell".into(),
+            folders: Folders::default(),
         }
     }
 
@@ -220,13 +206,18 @@ impl CellStore for DirStore {
 
     fn write(&mut self, level: &str, cell: Cell, bytes: &[u8]) -> Result<(), StoreError> {
         let path = self.path(level, cell)?;
-        fs::create_dir_all(path.parent().expect("level dir"))?;
+        let level = path.parent().expect("level dir");
+        self.folders.enter(&self.root, level)?;
+        self.folders.change(level);
         write_atomic(&path, bytes)?;
         Ok(())
     }
 
     fn delete(&mut self, level: &str, cell: Cell) -> Result<bool, StoreError> {
-        match fs::remove_file(self.path(level, cell)?) {
+        let path = self.path(level, cell)?;
+        // Also if it is gone: an earlier game may not have synced that.
+        self.folders.change(path.parent().expect("level dir"));
+        match fs::remove_file(path) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
@@ -253,6 +244,10 @@ impl CellStore for DirStore {
         }
         cells.sort_unstable();
         Ok(cells)
+    }
+
+    fn sync(&mut self) -> Result<(), StoreError> {
+        Ok(self.folders.sync()?)
     }
 }
 
