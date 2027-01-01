@@ -104,8 +104,13 @@ atlas.draw(&mut canvas, frame.quads);
 ```
 
 For your own renderer, `atlas()` has the pages as RGBA bytes with a version number
-that changes when they do. Clear it when `is_full` is true and warm it again. A glyph is rasterized once per size. If the text
-is scaled when it is drawn, `set_density` keeps it sharp.
+that changes when they do. Clear it when `is_full` is true and warm it again. A glyph
+is rasterized once per size. If the text is scaled when it is drawn, `set_density`
+keeps it sharp.
+
+To put pictures of your own rasterizer on the same kind of page, give them to
+`GlyphAtlas::insert` as `RasterGlyph`s. One whose data doesn't fit its size is refused
+with `TextError::InvalidGlyph`.
 
 ## Text in the UI
 

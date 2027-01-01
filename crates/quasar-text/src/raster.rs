@@ -61,7 +61,8 @@ fn bin(bin: SubpixelBin) -> u8 {
     }
 }
 
-/// Raw glyph bitmap. Mask glyphs are grayscale coverage; color glyphs are RGBA.
+/// Raw glyph bitmap, top row first. Mask glyphs are grayscale coverage, 1 byte
+/// a pixel; color glyphs are RGBA, 4 bytes a pixel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RasterGlyph {
     pub key: GlyphKey,
@@ -173,6 +174,21 @@ pub struct AtlasPage {
     room: Packer,
 }
 
+impl RasterGlyph {
+    fn validate(&self) -> TextResult<()> {
+        let (width, height) = (self.width, self.height);
+        let bytes = if self.color { 4 } else { 1 };
+        let needed = u128::from(width) * u128::from(height) * bytes;
+        let found = self.data.len();
+        if found as u128 != needed {
+            return Err(TextError::InvalidGlyph(format!(
+                "{width} by {height} pixels are {needed} bytes, not {found}"
+            )));
+        }
+        Ok(())
+    }
+}
+
 impl AtlasPage {
     fn new(config: AtlasConfig) -> Self {
         Self {
@@ -268,12 +284,19 @@ impl GlyphAtlas {
         self.full
     }
 
-    /// Inserts a rasterized glyph, returning its existing entry when unchanged.
+    /// Inserts a rasterized glyph, or returns the entry that its key already
+    /// has, without looking at the rest of it. One without width or height
+    /// gets an entry that shows nothing.
+    ///
+    /// [`TextError::InvalidGlyph`] if its data doesn't fit its size, and
+    /// [`TextError::AtlasFull`] if there is no room or it is larger than a
+    /// page. Neither changes a page or an entry.
     pub fn insert(&mut self, glyph: RasterGlyph) -> TextResult<AtlasEntry> {
         if let Some(entry) = self.entries.get(&glyph.key) {
             self.cache_hits += 1;
             return Ok(*entry);
         }
+        glyph.validate()?;
         let entry = self.allocate(&glyph)?;
         self.entries.insert(glyph.key, entry);
         self.rasterized += 1;
@@ -282,8 +305,8 @@ impl GlyphAtlas {
 
     fn allocate(&mut self, glyph: &RasterGlyph) -> TextResult<AtlasEntry> {
         let padding = self.config.padding;
-        let width = glyph.width + padding * 2;
-        let height = glyph.height + padding * 2;
+        let width = glyph.width.saturating_add(padding * 2);
+        let height = glyph.height.saturating_add(padding * 2);
         if width > self.config.size || height > self.config.size {
             return Err(TextError::AtlasFull);
         }

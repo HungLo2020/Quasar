@@ -7,6 +7,8 @@ pub enum TextError {
     InvalidFont(String),
     InvalidStyle(String),
     InvalidLayout(String),
+    /// A [`RasterGlyph`](crate::RasterGlyph) whose data doesn't fit its size.
+    InvalidGlyph(String),
     Io(String),
     AtlasFull,
 }
@@ -18,6 +20,7 @@ impl fmt::Display for TextError {
             Self::InvalidFont(message) => write!(formatter, "invalid font: {message}"),
             Self::InvalidStyle(message) => write!(formatter, "invalid text style: {message}"),
             Self::InvalidLayout(message) => write!(formatter, "invalid text layout: {message}"),
+            Self::InvalidGlyph(message) => write!(formatter, "invalid glyph: {message}"),
             Self::Io(message) => write!(formatter, "font I/O: {message}"),
             Self::AtlasFull => formatter.write_str("glyph atlas has no space left"),
         }

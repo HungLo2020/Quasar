@@ -255,6 +255,73 @@ fn glyph_atlas_page_growth_preserves_previous_pixels_and_versions() {
 }
 
 #[test]
+fn a_broken_glyph_is_refused_and_changes_nothing() {
+    use quasar_text::{GlyphAtlas, GlyphRasterizer, RasterGlyph, TextError};
+
+    let mut engine = engine();
+    let layout = engine.layout("A", &TextStyle::new(20.0), None).unwrap();
+    let real = GlyphRasterizer::new()
+        .rasterize(&mut engine, &layout.glyphs()[0])
+        .unwrap();
+    let glyph = |id: u16, (width, height): (u32, u32), color: bool, bytes: usize| {
+        let mut glyph = RasterGlyph {
+            width,
+            height,
+            color,
+            data: vec![200; bytes],
+            ..real.clone()
+        };
+        glyph.key.glyph_id = id;
+        glyph
+    };
+    let config = AtlasConfig {
+        size: 64,
+        padding: 1,
+        max_pages: 1,
+    };
+    let mut atlas = GlyphAtlas::new(config).unwrap();
+    let broken = [
+        glyph(1, (real.width, real.height), false, real.width as usize + 1),
+        glyph(2, (4, 4), false, 17),
+        glyph(3, (4, 4), true, 16),
+        glyph(4, (4, 4), true, 63),
+        glyph(5, (u32::MAX, 1), false, 0),
+        glyph(6, (u32::MAX, u32::MAX), true, 0),
+    ];
+    let refuse = |atlas: &mut GlyphAtlas| {
+        for glyph in &broken {
+            let error = atlas.insert(glyph.clone()).unwrap_err();
+            assert!(matches!(error, TextError::InvalidGlyph(_)), "{error}");
+        }
+        // Nothing is wrong with this one, it is only too wide.
+        let wide = glyph(7, (u32::MAX, 0), false, 0);
+        assert_eq!(atlas.insert(wide), Err(TextError::AtlasFull));
+    };
+    refuse(&mut atlas);
+    assert_eq!((atlas.pages().len(), atlas.entries()), (0, 0));
+
+    let entry = atlas.insert(real.clone()).unwrap();
+    let (pixels, version) = (atlas.pages()[0].rgba.clone(), atlas.pages()[0].version);
+    refuse(&mut atlas);
+    assert_eq!(atlas.pages()[0].rgba, pixels);
+    assert_eq!(atlas.pages()[0].version, version);
+    assert_eq!((atlas.entries(), atlas.rasterized()), (1, 1));
+    assert!(!atlas.is_full());
+    // The key alone finds what is there.
+    let mut again = real.clone();
+    again.data.clear();
+    assert_eq!(atlas.insert(again).unwrap(), entry);
+    let empty = atlas.insert(glyph(8, (0, 5), false, 0)).unwrap();
+    assert_eq!((empty.width, empty.height), (0, 5));
+    // The refused ones took no room.
+    let mut fresh = GlyphAtlas::new(config).unwrap();
+    fresh.insert(real.clone()).unwrap();
+    fresh.insert(glyph(8, (0, 5), false, 0)).unwrap();
+    let next = glyph(1, (9, 9), true, 9 * 9 * 4);
+    assert_eq!(atlas.insert(next.clone()), fresh.insert(next));
+}
+
+#[test]
 fn dpi_scale_changes_raster_size_and_layout() {
     let mut engine = engine();
     let small = engine
