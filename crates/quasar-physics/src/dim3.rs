@@ -56,6 +56,9 @@ include!("world.rs");
 #[derive(Clone, Copy, Debug)]
 pub struct Mover<K> {
     pub id: K,
+    /// The body itself, if the blocks it is made of should be looked at where
+    /// the box around it isn't exact enough.
+    pub body: Option<rapier::dynamics::RigidBodyHandle>,
     pub center: Vector,
     /// The box around it, where it is now.
     pub min: Vector,

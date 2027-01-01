@@ -12,7 +12,7 @@ use quasar_physics::dim3::{Moved, PhysicsWorld, Pose};
 use quasar_physics::rapier3d::dynamics::{
     MassProperties, RigidBody, RigidBodyHandle, RigidBodySet,
 };
-use quasar_physics::rapier3d::geometry::{ColliderSet, SharedShape};
+use quasar_physics::rapier3d::geometry::{Aabb, Collider, ColliderSet, SharedShape};
 use quasar_physics::voxel3::{Followed, VoxelGrid, VoxelMass, set_weight};
 use quasar_voxel::{AIR, ChunkLayout, Cube16, GridIndex, Orientation};
 use quasar_voxel_world::live::{EDGE, MeshFeed, Voxels};
@@ -387,6 +387,11 @@ struct Here<'a> {
 }
 
 impl Blocks {
+    /// The box around what a collider is made of.
+    pub fn bounds(collider: &Collider) -> Option<Aabb> {
+        Some(quasar_physics::voxel3::bounds(collider))
+    }
+
     /// Whether there is any block world to collide with.
     pub fn is_needed(&self, world: &mut World) -> bool {
         !self.all.is_empty()
@@ -520,7 +525,7 @@ impl Blocks {
             let grid = &mut terrain.grid;
             let missing = |chunk: IVec3| blocks.is_missing(chunk);
             if terrain.body.is_none() {
-                grid.follow(movers, blocks.layers(), missing, &mut follows);
+                grid.follow(raw, movers, blocks.layers(), missing, &mut follows);
             }
             grid.build(raw, missing, |shape| style.collider(shape, entity));
             if blocks.is_whole() && (moved || changed) {

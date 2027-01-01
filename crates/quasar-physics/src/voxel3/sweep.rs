@@ -276,14 +276,14 @@ struct Target<'a> {
 
 /// A box of a grid, by its middle and half its size.
 #[derive(Clone, Copy)]
-struct Piece {
+pub(super) struct Piece {
     middle: Vec3,
-    half: Vec3,
+    pub half: Vec3,
     turn: Pose,
 }
 
 impl Piece {
-    fn pose(&self) -> Pose {
+    pub fn pose(&self) -> Pose {
         self.turn * Pose::from_translation(self.middle)
     }
 
@@ -458,7 +458,20 @@ impl Search<'_> {
     }
 }
 
-fn pieces_of(collider: &Collider) -> Vec<Piece> {
+/// The box around a collider, without the room that Parry leaves around
+/// voxels.
+pub fn bounds(collider: &Collider) -> Aabb {
+    let turned = |piece: Piece| {
+        let pose = *collider.position() * piece.pose();
+        Cuboid::new(piece.half).compute_aabb(&pose)
+    };
+    let all = pieces_of(collider).into_iter().map(turned);
+    let all = all.reduce(|a, b| a.merged(&b));
+    all.unwrap_or_else(|| collider.compute_aabb())
+}
+
+/// The boxes that a collider is made of.
+pub(super) fn pieces_of(collider: &Collider) -> Vec<Piece> {
     let piece = |turn: Pose, around: &Aabb| Piece {
         middle: around.center(),
         half: around.half_extents(),

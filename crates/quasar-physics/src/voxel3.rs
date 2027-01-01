@@ -14,7 +14,7 @@ mod sweep;
 mod touch;
 
 pub use grid::{BlockSource, Cell, EDGE, Followed, Solid, VoxelGrid, set_weight};
-pub use sweep::step;
+pub use sweep::{bounds, step};
 pub use touch::narrow_phase;
 
 /// A triangle mesh from every smooth layer of `mesh` (chunk-local units),

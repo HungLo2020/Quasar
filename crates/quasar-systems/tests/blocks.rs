@@ -536,6 +536,49 @@ impl BlockSource for Half {
     }
 }
 
+/// An arm of a ship that turns beside chunks that are not loaded, but never
+/// reaches them.
+#[test]
+fn a_part_that_only_comes_near_what_is_not_loaded_goes_on() {
+    let mut game = own(Arc::new(Half(AtomicI32::new(2))));
+    let world = game.app.world_mut();
+    world.resource_mut::<PhysicsSettings>().gravity = Vec3::ZERO;
+    let grid = |at: Vec3| {
+        let at = Transform::from_translation(at);
+        (VoxelWorld::grid("blocks.toml"), Body::default(), at)
+    };
+    // The ground ends at 32, and the arm is 6 long.
+    let ship = world.spawn(grid(Vec3::new(15.0, 20.0, 0.0))).id();
+    let hinge = Joint {
+        joint: JointKind::Hinge {
+            axis: [0.0, 0.0, -1.0],
+            limits: [-180.0, 180.0],
+        },
+        motor_speed: 90.0,
+        motor_force: 50_000.0,
+        ..Joint::default()
+    };
+    let arm = grid(Vec3::new(10.5, 2.0, 0.0));
+    let arm = world.spawn((arm, hinge, ChildOf(ship))).id();
+    load_now(world);
+    for (e, to) in [(ship, IVec3::new(9, 1, 9)), (arm, IVec3::new(0, 5, 0))] {
+        let mut blocks = world.get_mut::<Voxels>(e).unwrap();
+        blocks.fill(IVec3::ZERO, to, "stone").unwrap();
+    }
+    let angle = |game: &Game| {
+        let turn = game.app.world().get::<Transform>(arm).unwrap().rotation;
+        let way = turn * Vec3::Y;
+        way.x.atan2(way.y).to_degrees()
+    };
+    let mut last = 0.0;
+    for tick in 0..30 {
+        game.app.run_ticks(1);
+        let now = angle(&game);
+        assert!(tick < 3 || now > last + 2.0, "it stops at {now}");
+        last = now;
+    }
+}
+
 /// A ship over chunks that are not loaded was inside walls: it got pushed
 /// about, and that took very long.
 #[test]

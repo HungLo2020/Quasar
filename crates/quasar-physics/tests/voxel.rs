@@ -49,6 +49,7 @@ fn tell(
 fn mover(at: Vec3) -> Mover<u32> {
     Mover {
         id: 7,
+        body: None,
         center: at,
         min: at - Vec3::ONE,
         max: at + Vec3::ONE,
@@ -73,10 +74,16 @@ fn ground_has_colliders_near_movers_and_rays_see_all_of_it() {
     assert_eq!(normal, Vec3::Y);
 
     let mut found = Followed::default();
-    ground.follow(&[], 0..1, |_| false, &mut found);
+    ground.follow(world.raw(), &[], 0..1, |_| false, &mut found);
     ground.build(world.raw_mut(), |_| false, ColliderBuilder::new);
     assert_eq!(world.raw().colliders.len(), 0, "nothing is near");
-    ground.follow(&[mover(from.with_y(8.0))], 0..1, |_| false, &mut found);
+    ground.follow(
+        world.raw(),
+        &[mover(from.with_y(8.0))],
+        0..1,
+        |_| false,
+        &mut found,
+    );
     ground.build(world.raw_mut(), |_| false, ColliderBuilder::new);
     world.update();
     let hit = |world: &CollisionWorld| {
@@ -91,7 +98,13 @@ fn ground_has_colliders_near_movers_and_rays_see_all_of_it() {
     for chunk in volume.apply(&batch, EditOptions::default()).dirty {
         tell(&mut ground, &volume, block, chunk);
     }
-    ground.follow(&[mover(from.with_y(8.0))], 0..1, |_| false, &mut found);
+    ground.follow(
+        world.raw(),
+        &[mover(from.with_y(8.0))],
+        0..1,
+        |_| false,
+        &mut found,
+    );
     ground.build(world.raw_mut(), |_| false, ColliderBuilder::new);
     world.update();
     assert!(found.wake.contains(&7));
@@ -99,7 +112,13 @@ fn ground_has_colliders_near_movers_and_rays_see_all_of_it() {
     assert!(ground.cast(from, down, 100.0).is_none());
 
     // Where nothing is loaded, it has to wait.
-    ground.follow(&[mover(from.with_y(8.0))], 0..1, |_| true, &mut found);
+    ground.follow(
+        world.raw(),
+        &[mover(from.with_y(8.0))],
+        0..1,
+        |_| true,
+        &mut found,
+    );
     assert!(found.held.contains(&7));
     ground.clear(world.raw_mut());
     assert_eq!(world.raw().colliders.len(), 0);
@@ -139,7 +158,13 @@ fn a_ship_weighs_what_its_blocks_weigh_and_lands_on_the_ground() {
             max: near.max + Vec3::X,
             ..near
         };
-        ground.follow(&[near], 0..1, |_| false, &mut Followed::default());
+        ground.follow(
+            world.raw(),
+            &[near],
+            0..1,
+            |_| false,
+            &mut Followed::default(),
+        );
         ground.build(world.raw_mut(), |_| false, ColliderBuilder::new);
         world.step_fixed();
         ship.settle(&world.raw().bodies);
@@ -261,7 +286,7 @@ type Ground = VoxelGrid<u32>;
 fn follow(ground: &mut Ground, store: &Store, world: &mut PhysicsWorld, movers: &[Mover<u32>]) {
     let missing = |c| !store.is_loaded(c);
     let mut found = Followed::default();
-    ground.follow(movers, store.layers(), missing, &mut found);
+    ground.follow(world.raw(), movers, store.layers(), missing, &mut found);
     ground.build(world.raw_mut(), missing, ColliderBuilder::new);
 }
 
@@ -477,7 +502,7 @@ fn ground_stays_for_those_who_need_it_when_the_layers_change() {
     };
     let mut found = Followed::default();
     let mut follow = |ground: &mut VoxelGrid<u32>, movers: &[Mover<u32>], layers| {
-        ground.follow(movers, layers, |_| false, &mut found);
+        ground.follow(world.raw(), movers, layers, |_| false, &mut found);
         ground.build(world.raw_mut(), |_| false, ColliderBuilder::new);
         world.raw().colliders.len()
     };
@@ -500,8 +525,10 @@ fn ground_stays_for_those_who_need_it_when_the_layers_change() {
 fn what_is_partly_over_missing_chunks_is_held() {
     let mut ground = Ground::in_world(Vec3::ONE, Pose::IDENTITY, IVec3::ZERO);
     let mut held = |min: Vec3, max: Vec3, reach: f32, end: i32, asleep: bool| {
+        let nothing = quasar_physics::rapier3d::pipeline::PhysicsWorld::default();
         let mover = Mover {
             id: 1,
+            body: None,
             center: (min + max) / 2.0,
             min,
             max,
@@ -509,7 +536,7 @@ fn what_is_partly_over_missing_chunks_is_held() {
             asleep,
         };
         let mut found = Followed::default();
-        ground.follow(&[mover], 0..4, |c| c.x >= end, &mut found);
+        ground.follow(&nothing, &[mover], 0..4, |c| c.x >= end, &mut found);
         !found.held.is_empty()
     };
     // A ship from 0 to 100, with loaded ground up to 48, 96, 99 or 112.
@@ -550,7 +577,7 @@ fn slippery(
         max: Vec3::new(30.0, 1.0, 30.0),
         ..mover(Vec3::ZERO)
     };
-    ground.follow(&[all], -1..0, |_| false, &mut found);
+    ground.follow(world.raw(), &[all], -1..0, |_| false, &mut found);
     build(&mut ground, &mut world);
     (ground, world)
 }
@@ -625,7 +652,7 @@ fn cells_can_be_slippery() {
         max: Vec3::new(30.0, 1.0, 30.0),
         ..mover(Vec3::ZERO)
     };
-    ground.follow(&[near], -1..0, |_| false, &mut found);
+    ground.follow(world.raw(), &[near], -1..0, |_| false, &mut found);
     assert!(found.wake.contains(&7), "who rested on it feels it");
     build(&mut ground, &mut world);
     assert_eq!(world.raw().colliders.len(), before);
