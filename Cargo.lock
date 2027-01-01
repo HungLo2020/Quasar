@@ -4811,6 +4811,7 @@ dependencies = [
  "cosmic-text",
  "fontconfig-parser",
  "proptest",
+ "quasar-pictures",
  "serde",
  "unicode-bidi",
  "unicode-linebreak",

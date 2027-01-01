@@ -25,6 +25,14 @@ pictures.end_frame();
 quasar-pictures = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
+`pack` finds places for pictures of different sizes in one texture, and `Packer` does
+so one at a time. Neither needs a feature. [`examples/sheet.rs`](examples/sheet.rs)
+packs picture files into a sprite sheet:
+
+```sh
+cargo run -p quasar-pictures --example sheet -- icons.png apple.png sword.png chest.png
+```
+
 `PackedPicture` (feature `packed`) is a picture that graphics cards read as it is, in
 BC1, BC3, BC4, BC5 or BC7, with its smaller copies. It reads and writes KTX2 files, and
 unpacks them for cards that can't read them. [`quasar-cook`](../quasar-cook/README.md)
@@ -35,4 +43,5 @@ an animation, the first frame is used. In the `quasar` crate, use the `pictures`
 feature, which also shows these pictures in `quasar-ui`'s `Image` widgets.
 
 Guides: [Desktop programs](../../docs/desktop-programs.md#pictures-from-files),
+[Packing a sprite sheet](../../docs/rendering-2d.md#one-sheet-from-many-pictures),
 [Cooking assets](../../docs/cooking.md)

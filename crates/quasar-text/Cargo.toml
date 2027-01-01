@@ -14,6 +14,8 @@ system-fonts = ["cosmic-text/fontconfig", "dep:fontconfig-parser"]
 
 [dependencies]
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+# Only its `Packer`, which has no dependencies.
+quasar-pictures = { path = "../quasar-pictures", default-features = false }
 serde = { workspace = true, optional = true }
 unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"] }
 unicode-linebreak = "0.1"
