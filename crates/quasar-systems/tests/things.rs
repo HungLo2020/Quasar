@@ -3,12 +3,15 @@ use quasar_components::voxel::VoxelWorld;
 use quasar_components::{AssetRoot, ComponentsPlugin, Level, Persistent, Transform};
 use quasar_ecs::prelude::*;
 use quasar_math::{DVec3, IVec3};
+use quasar_reflect::ReflectExt;
 use quasar_runtime::App;
 use quasar_systems::saves::{Commit, Saves, SavesPlugin, Slots, ThingNews, ThingSaves, save_now};
 use quasar_systems::voxel::{VoxelPlugin, Voxels, split_off};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 const BLOCKS: &str = r##"
 [[block]]
@@ -143,6 +146,18 @@ fn only_what_changed_is_written() {
     let mut things = ThingSaves::open(app.world_mut(), slots, "north").unwrap();
     let (one, other) = (ship(&mut app), ship(&mut app));
     save(&mut app, &mut things, Commit::new().put(one).put(other));
+    // Separate the before and after times even on a coarse-grained filesystem.
+    // A rewrite of identical bytes is still a rewrite.
+    let saved = in_place(folder.path()).newest("north").unwrap().unwrap();
+    let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    for file in saved.info.files.keys() {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(saved.path.join(file))
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+    }
     let before = files(folder.path());
     assert_eq!(before.len(), 2 + 4);
     let mut blocks = app.world_mut().get_mut::<Voxels>(one).unwrap();
@@ -315,7 +330,12 @@ fn things_go_back_to_their_level() {
         Some("The Deep")
     );
     let mut news = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
     while things.is_busy() {
+        assert!(
+            Instant::now() < deadline,
+            "save/load did not finish: {news:?}"
+        );
         news.extend(things.update(app.world_mut()));
         app.run_ticks(1);
     }
@@ -323,4 +343,161 @@ fn things_go_back_to_their_level() {
         panic!("{news:?}");
     };
     assert_eq!(app.world().get::<ChildOf>(entity).unwrap().parent(), deep);
+}
+
+/// All of a thing's own files, including its separate block regions.
+fn thing_files(slots: &Slots, id: GameUuid) -> BTreeMap<String, Vec<u8>> {
+    let saved = slots.newest("north").unwrap().unwrap();
+    let record = format!("things/{:x}.json", id.0);
+    let blocks = format!("blocks/{:x}/", id.0);
+    saved
+        .info
+        .files
+        .keys()
+        .filter(|file| **file == record || file.starts_with(&blocks))
+        .map(|file| (file.clone(), fs::read(saved.path.join(file)).unwrap()))
+        .collect()
+}
+
+fn assert_thing_files_kept(slots: &Slots, id: GameUuid, before: &BTreeMap<String, Vec<u8>>) {
+    let after = thing_files(slots, id);
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        before.keys().collect::<Vec<_>>(),
+        "files of {id:?} changed"
+    );
+    for (file, bytes) in before {
+        assert!(after[file] == *bytes, "{file} changed");
+    }
+}
+
+/// A damaged record is not among the things that opened, but its complete
+/// on-disk payload is retained while another thing is changed and removed.
+#[test]
+fn unreadable_things_survive_other_saves() {
+    for slots in [in_place, |folder: &Path| Slots::new(folder.join("worlds"))] {
+        let folder = tempfile::tempdir().unwrap();
+        let slots = slots(folder.path());
+        let mut app = game(folder.path());
+        let mut things = ThingSaves::open(app.world_mut(), slots.clone(), "north").unwrap();
+        let (bad, good) = (ship(&mut app), ship(&mut app));
+        save(&mut app, &mut things, Commit::new().put(bad).put(good));
+        let (bad, good) = (id_of(&app, bad), id_of(&app, good));
+        drop(things);
+        drop(app);
+
+        // Corrupt the only copy in this temporary save without changing its
+        // length (the slot's file-size validation must still accept it).
+        let saved = slots.newest("north").unwrap().unwrap();
+        let file = saved.path.join(format!("things/{:x}.json", bad.0));
+        let size = fs::metadata(&file).unwrap().len() as usize;
+        fs::write(file, vec![b'x'; size]).unwrap();
+        let kept = thing_files(&slots, bad);
+        assert_eq!(kept.len(), 3);
+
+        let mut app = game(folder.path());
+        let mut things = ThingSaves::open(app.world_mut(), slots.clone(), "north").unwrap();
+        assert_eq!(things.problems().len(), 1);
+        assert_eq!(
+            things.things().map(|(id, _)| id).collect::<Vec<_>>(),
+            [good]
+        );
+        things.load(bad);
+        assert!(matches!(
+            things.update(app.world_mut()).as_slice(),
+            [ThingNews::LoadFailed { id, .. }] if *id == bad
+        ));
+        let entity = load(&mut app, &mut things, good);
+        app.world_mut()
+            .get_mut::<Voxels>(entity)
+            .unwrap()
+            .set(IVec3::ZERO, "wood")
+            .unwrap();
+        save(&mut app, &mut things, Commit::new().put(entity));
+        assert_thing_files_kept(&slots, bad, &kept);
+        drop(things);
+        drop(app);
+
+        let mut app = game(folder.path());
+        let mut things = ThingSaves::open(app.world_mut(), slots.clone(), "north").unwrap();
+        let entity = load(&mut app, &mut things, good);
+        assert_eq!(block(&app, entity, [0, 0, 0]), "wood");
+        save(&mut app, &mut things, Commit::new().remove(good));
+        assert!(thing_files(&slots, good).is_empty());
+        assert_thing_files_kept(&slots, bad, &kept);
+        assert!(things.things().next().is_none());
+        assert!(app.world_mut().resource_mut::<Uuids>().allocate() > good);
+    }
+}
+
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct LegacyLabel(String);
+
+/// A game may choose not to adopt a partially loaded thing. Despawning the
+/// result and saving only other things must leave its original data recoverable.
+#[test]
+fn a_rejected_partial_load_keeps_its_original_files() {
+    for slots in [in_place, |folder: &Path| Slots::new(folder.join("worlds"))] {
+        let folder = tempfile::tempdir().unwrap();
+        let slots = slots(folder.path());
+        let mut app = game(folder.path());
+        app.register_component::<LegacyLabel>();
+        let mut things = ThingSaves::open(app.world_mut(), slots.clone(), "north").unwrap();
+        let (legacy, other) = (ship(&mut app), ship(&mut app));
+        app.world_mut()
+            .entity_mut(legacy)
+            .insert(LegacyLabel("original".into()));
+        save(&mut app, &mut things, Commit::new().put(legacy).put(other));
+        let (legacy, other) = (id_of(&app, legacy), id_of(&app, other));
+        let kept = thing_files(&slots, legacy);
+        assert_eq!(kept.len(), 3);
+        drop(things);
+        drop(app);
+
+        // This version doesn't register the component. The game chooses to
+        // reject the partially restored thing instead of saving it again.
+        let mut app = game(folder.path());
+        let mut things = ThingSaves::open(app.world_mut(), slots.clone(), "north").unwrap();
+        things.load(legacy);
+        let news = things.update(app.world_mut());
+        let [
+            ThingNews::Loaded {
+                id,
+                entity,
+                problems,
+            },
+        ] = news.as_slice()
+        else {
+            panic!("{news:?}");
+        };
+        assert_eq!(*id, legacy);
+        assert!(
+            problems.iter().any(|p| p.contains("LegacyLabel")),
+            "{problems:?}"
+        );
+        app.world_mut().despawn(*entity);
+        let entity = load(&mut app, &mut things, other);
+        app.world_mut()
+            .get_mut::<Voxels>(entity)
+            .unwrap()
+            .set(IVec3::ZERO, "wood")
+            .unwrap();
+        save(&mut app, &mut things, Commit::new().put(entity));
+        assert_thing_files_kept(&slots, legacy, &kept);
+        drop(things);
+        drop(app);
+
+        // When the game understands the component again, nothing was lost.
+        let mut app = game(folder.path());
+        app.register_component::<LegacyLabel>();
+        let mut things = ThingSaves::open(app.world_mut(), slots.clone(), "north").unwrap();
+        let legacy = load(&mut app, &mut things, legacy);
+        assert_eq!(
+            app.world().get::<LegacyLabel>(legacy),
+            Some(&LegacyLabel("original".into()))
+        );
+        assert_eq!(block(&app, legacy, [0, 0, 0]), "stone");
+        let other = load(&mut app, &mut things, other);
+        assert_eq!(block(&app, other, [0, 0, 0]), "wood");
+    }
 }
