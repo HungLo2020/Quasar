@@ -2,7 +2,7 @@
 use super::follow::{Following, Predicted};
 use super::host::is_in_the_open;
 use super::wire::{self, FromHost, FromPlayer, Input, Inputs, Moves, NetFormat, Thing};
-use super::{Kinds, Outbox};
+use super::{Kinds, LastGame, Outbox};
 use crate::saves::record::Placer;
 use crate::scenes::Scenes;
 use quasar_components::level::level_name;
@@ -93,6 +93,13 @@ impl Joined {
         self.client.disconnect();
     }
 
+    /// What the host put here, in the order of its numbers.
+    pub fn take_entities(&mut self) -> Vec<(NetworkId, Entity)> {
+        let mut all: Vec<_> = self.ids.drain().collect();
+        all.sort_unstable();
+        all
+    }
+
     pub fn is_there(&self) -> bool {
         self.stage == Joining::There
     }
@@ -112,6 +119,7 @@ impl Joined {
         now: u64,
         names: &mut BTreeMap<PlayerId, String>,
         me: &mut PlayerId,
+        before: &mut LastGame,
     ) -> Result<(), String> {
         self.client.update(now).map_err(|e| e.to_string())?;
         for event in self.client.take_events() {
@@ -132,7 +140,7 @@ impl Joined {
                     Some((&wire::SAID, rest)) => {
                         let said = self.format.read_from_host(rest);
                         let said = said.ok_or(MISUNDERSTOOD)?;
-                        self.hear(world, said, names, me)?;
+                        self.hear(world, said, names, me, before)?;
                     }
                     _ => {}
                 },
@@ -149,6 +157,7 @@ impl Joined {
         said: FromHost,
         names: &mut BTreeMap<PlayerId, String>,
         me: &mut PlayerId,
+        before: &mut LastGame,
     ) -> Result<(), String> {
         match said {
             FromHost::Welcome { you } => {
@@ -157,6 +166,8 @@ impl Joined {
             }
             FromHost::Players(all) => *names = all,
             FromHost::Scenes { round, open } => {
+                // Another host numbers other things the same.
+                before.clear(world);
                 self.forget(world);
                 self.round = round;
                 self.stage = Joining::Loading;

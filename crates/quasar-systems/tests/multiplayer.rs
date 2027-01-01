@@ -1854,6 +1854,82 @@ fn note_endings(mut ended: MessageReader<MultiplayerEnded>, mut log: ResMut<Ende
     log.0.extend(ended.read().map(|event| event.why.clone()));
 }
 
+/// A client with a player of its own in a first game that is over, and the
+/// entities the host had put there.
+fn after_a_game() -> (App, Vec<Entity>) {
+    let mut host = code_host(&[101, 102]);
+    // The guest's own player, with something in its hand.
+    let thing = (Shared::default(), Health(103), Transform::default());
+    let player = host.world_mut().spawn(thing).id();
+    host.world_mut()
+        .spawn((Health(104), Transform::default(), ChildOf(player)));
+    let mut first = Party::new(LinkConditions::default(), host);
+    let guest = first.join("ann", code_owned_game());
+    first.arrive();
+    let me = first.world(guest).resource::<Multiplayer>().me();
+    first.world(0).entity_mut(player).insert(Owner(me));
+    first.run(10);
+    let world = first.world(guest);
+    world.spawn(Health(999));
+    let mut mine = world.query_filtered::<&Health, With<Mine>>();
+    assert_eq!(mine.single(world).unwrap().0, 103);
+    first.world(0).resource_mut::<Multiplayer>().leave();
+    first.run(30);
+    let world = first.world(guest);
+    assert!(world.resource::<Multiplayer>().is_alone());
+    let mut numbered = world.query_filtered::<Entity, With<NetworkId>>();
+    let old: Vec<Entity> = numbered.iter(world).collect();
+    assert!(old.len() >= 3, "it all stays to be looked at");
+    (first.apps.pop().unwrap(), old)
+}
+
+fn all_healths(world: &mut World) -> Vec<u32> {
+    let mut all: Vec<u32> = world.query::<&Health>().iter(world).map(|h| h.0).collect();
+    all.sort_unstable();
+    all
+}
+
+#[test]
+fn another_game_takes_the_place_of_the_last_one() {
+    let (mut client, old) = after_a_game();
+    // One is the game's own from now on.
+    let world = client.world_mut();
+    let is_102 = |e: &&Entity| world.get::<Health>(**e) == Some(&Health(102));
+    let kept = *old.iter().find(is_102).unwrap();
+    world.entity_mut(kept).remove::<(NetworkId, Replica)>();
+
+    let mut second = Party::new(LinkConditions::default(), code_host(&[201]));
+    let guest = second.join("ann", client);
+    assert!(all_healths(second.world(guest)).contains(&101), "not yet");
+    second.arrive();
+    second.run(30);
+    let world = second.world(guest);
+    assert_eq!(all_healths(world), [102, 201, 999]);
+    assert!(world.resource::<NetworkIds>().duplicates().is_empty());
+    assert_eq!(world.query::<&Mine>().iter(world).count(), 0);
+
+    // Straight from one game to the next, without a tick in between.
+    let client = second.apps.pop().unwrap();
+    let mut third = Party::new(LinkConditions::default(), code_host(&[301, 302]));
+    let guest = third.join("ann", client);
+    third.arrive();
+    third.run(30);
+    assert_eq!(all_healths(third.world(guest)), [102, 301, 302, 999]);
+}
+
+#[test]
+fn the_last_game_can_be_cleared_at_any_time() {
+    let (mut client, old) = after_a_game();
+    for _ in 0..2 {
+        (client.world_mut().resource_mut::<Multiplayer>()).clear_last_game();
+        client.frame(std::time::Duration::from_millis(50));
+        assert_eq!(all_healths(client.world_mut()), [999]);
+    }
+    let world = client.world();
+    assert!(old.iter().all(|e| world.get_entity(*e).is_err()));
+    assert!(world.resource::<NetworkIds>().is_empty());
+}
+
 #[test]
 fn a_code_owned_game_can_clear_its_old_replicas_and_rejoin_on_the_same_app() {
     let mut first = Party::new(LinkConditions::default(), code_host(&[101, 102]));
