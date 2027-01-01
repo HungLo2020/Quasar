@@ -44,7 +44,7 @@ pub use rapier::pipeline::QueryFilterFlags;
 pub const ONE_WAY: ActiveHooks =
     ActiveHooks::MODIFY_SOLVER_CONTACTS.union(ActiveHooks::FILTER_INTERSECTION_PAIR);
 
-/// Where the two sides of a joint don't touch, in this step.
+/// How the two sides of a joint touch, in this step.
 #[cfg(feature = "dynamics")]
 struct Clear {
     bodies: [RigidBodyHandle; 2],
@@ -52,6 +52,7 @@ struct Clear {
     /// The way of the line that it turns around or slides along.
     along: Option<rapier::math::Vector>,
     distance: f32,
+    slack: f32,
 }
 
 #[cfg(feature = "dynamics")]
@@ -79,6 +80,10 @@ impl PhysicsHooks for Hooks {
                 contacts
                     .solver_contacts
                     .retain(|c| !clear.is_near((c.anchor1 + c.anchor2) * 0.5));
+                // They count as further apart than they are.
+                for contact in contacts.solver_contacts.iter_mut() {
+                    contact.dist += clear.slack;
+                }
             }
         }
         let one_way = |handle| {
@@ -270,8 +275,8 @@ pub struct PhysicsWorld {
     config: WorldConfig<DIM>,
     accumulator: f64,
     fixed_steps: u64,
-    /// See [`Self::collide_beyond`].
-    clear: Vec<(ImpulseJointHandle, f32)>,
+    /// What was set with [`Self::collide_beyond`] and [`Self::collide_slack`].
+    clear: Vec<(ImpulseJointHandle, [f32; 2])>,
     /// No bodies at all, for [`Self::walk`].
     no_bodies: rapier::dynamics::RigidBodySet,
     #[cfg(feature = "events")]
@@ -331,20 +336,35 @@ impl PhysicsWorld {
     /// The joint needs
     /// [`contacts_enabled`](rapier::dynamics::GenericJoint::contacts_enabled).
     pub fn collide_beyond(&mut self, joint: ImpulseJointHandle, distance: f32) {
-        self.clear.retain(|(known, _)| *known != joint);
-        if distance > 0.0 {
-            self.clear.push((joint, distance));
+        self.set_clear(joint, 0, distance);
+    }
+
+    /// Lets the two sides of a joint get this deep into each other before they
+    /// push each other apart. Parts that fit a gap exactly, such as a piston in
+    /// its shaft, jam without. It needs
+    /// [`contacts_enabled`](rapier::dynamics::GenericJoint::contacts_enabled)
+    /// like [`Self::collide_beyond`], and both can be set.
+    pub fn collide_slack(&mut self, joint: ImpulseJointHandle, depth: f32) {
+        self.set_clear(joint, 1, depth);
+    }
+
+    fn set_clear(&mut self, joint: ImpulseJointHandle, which: usize, value: f32) {
+        let known = self.clear.iter().position(|(known, _)| *known == joint);
+        let mut both = known.map_or([0.0; 2], |at| self.clear.remove(at).1);
+        both[which] = value;
+        if both.iter().any(|v| *v > 0.0) {
+            self.clear.push((joint, both.map(|v| v.max(0.0))));
         }
     }
 
-    /// Where the sides of joints don't touch now.
+    /// How the sides of joints touch now.
     fn clear(&mut self) -> Vec<Clear> {
         use rapier::dynamics::JointAxesMask;
         let world = &mut self.inner;
         self.clear
             .retain(|(joint, _)| world.impulse_joints.contains(*joint));
         let mut all = Vec::with_capacity(self.clear.len());
-        for (joint, distance) in &self.clear {
+        for (joint, [distance, slack]) in &self.clear {
             let Some(joint) = world.impulse_joints.get(*joint) else {
                 continue;
             };
@@ -361,6 +381,7 @@ impl PhysicsWorld {
                 at: frame.translation,
                 along: has_line.then(|| frame.rotation * rapier::math::Vector::X),
                 distance: *distance,
+                slack: *slack,
             });
             // One side is enough, and one of them may have many colliders.
             let side = if one.colliders().len() < two.colliders().len() { one } else { two };

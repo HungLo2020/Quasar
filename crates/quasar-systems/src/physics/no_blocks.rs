@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 #[allow(dead_code)]
 pub(super) struct Mover {
     pub id: Entity,
+    pub body: Option<quasar_physics::rapier2d::dynamics::RigidBodyHandle>,
     pub center: Vec3,
     pub min: Vec3,
     pub max: Vec3,
@@ -34,6 +35,10 @@ pub(super) struct Blocks;
 
 #[allow(dead_code)]
 impl Blocks {
+    pub fn bounds<C, B>(_: &C) -> Option<B> {
+        None
+    }
+
     pub fn is_needed(&self, _: &mut World) -> bool {
         false
     }

@@ -299,7 +299,7 @@ impl Simulation {
                     parent,
                     ..entry
                 };
-                to.world.collide_beyond(handle, entry.joint.collide_beyond);
+                set_contacts(&mut to.world, handle, &entry.joint);
                 to.joints.insert(e, entry);
             }
         }
@@ -637,7 +637,8 @@ impl Simulation {
             if asleep && !lands && self.blocks.knows(*e) {
                 let (center, min, max) = (entry.place.at, entry.place.at, entry.place.at);
                 let reach = Vec3::ZERO;
-                movers.push(Mover { id: *e, center, min, max, reach, asleep });
+                let body = (self.vehicles.reach(*e) <= 0.0).then_some(entry.handle);
+                movers.push(Mover { id: *e, body, center, min, max, reach, asleep });
                 continue;
             }
             let mut speed = set.linear.abs().max(vec3(body.linvel()).abs());
@@ -650,16 +651,20 @@ impl Simulation {
             }
             let reach = (speed + gravity.abs() * dt) * dt;
             let (mut min, mut max) = (entry.place.at, entry.place.at);
+            let wheels = Vec3::splat(self.vehicles.reach(*e));
+            let has_wheels = wheels.x > 0.0;
             for collider in body.colliders().iter().filter_map(|h| raw.colliders.get(*h)) {
-                let around = collider.compute_aabb();
+                let exact = has_wheels.then(|| Blocks::bounds(collider)).flatten();
+                let around = exact.unwrap_or_else(|| collider.compute_aabb());
                 min = min.min(vec3(around.mins));
                 max = max.max(vec3(around.maxs));
             }
-            let wheels = Vec3::splat(self.vehicles.reach(*e));
             min = min.min(entry.place.at - wheels);
             max = max.max(entry.place.at + wheels);
             movers.push(Mover {
                 id: *e,
+                // Wheels aren't part of it, so the box around all counts.
+                body: (!has_wheels).then_some(entry.handle),
                 center: entry.place.at,
                 min,
                 max,

@@ -433,3 +433,44 @@ fn a_door_as_thick_as_its_frame_opens() {
     let (jammed, open) = (door(0.0), door(0.75));
     assert!(jammed < 0.3 && open > 1.0, "{jammed} {open}");
 }
+
+/// Pushes a piston into a shaft as wide as it is, and says how far it gets.
+#[cfg(feature = "dim2")]
+fn piston(slack: f32, aside: f32, depth: f32) -> f32 {
+    use quasar_physics::dim2::{PhysicsWorld, WorldConfig};
+    use quasar_physics::rapier2d::prelude::*;
+    let mut world = PhysicsWorld::new(WorldConfig {
+        gravity: [0.0; 2],
+        ..Default::default()
+    })
+    .unwrap();
+    let shaft = world.insert_body(RigidBodyBuilder::fixed());
+    let start = Vector::new(aside, 0.5);
+    let piston = world.insert_body(RigidBodyBuilder::dynamic().translation(start));
+    for x in [-2.0, 2.0] {
+        let wall = ColliderBuilder::cuboid(0.5, 5.0).translation(Vector::new(x, -5.0));
+        world.insert_collider(wall, Some(shaft));
+    }
+    let ground = ColliderBuilder::cuboid(3.0, 1.0).translation(Vector::new(0.0, -depth - 1.0));
+    world.insert_collider(ground, Some(shaft));
+    world.insert_collider(ColliderBuilder::cuboid(1.5, 0.5), Some(piston));
+    let joint = PrismaticJointBuilder::new(Vector::Y)
+        .local_anchor1(start)
+        .motor_velocity(-2.0, 500.0);
+    let joint = world.insert_impulse_joint(shaft, piston, joint);
+    world.collide_slack(joint, slack);
+    for _ in 0..120 {
+        world.step_fixed();
+    }
+    0.5 - world.raw().bodies[piston].translation().y
+}
+
+#[cfg(feature = "dim2")]
+#[test]
+fn a_piston_as_wide_as_its_shaft_goes_in() {
+    for aside in [0.0, 0.001, -0.02] {
+        assert!(piston(0.0, aside, 3.0) < 0.1);
+        let down = piston(0.1, aside, 3.0);
+        assert!((3.05..3.15).contains(&down), "{aside}: {down}");
+    }
+}

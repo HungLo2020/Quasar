@@ -1,4 +1,5 @@
 use super::VoxelMass;
+use super::sweep::pieces_of;
 use super::touch::{Edges, Known};
 use crate::dim3::{Moved, Mover};
 use crate::same_place;
@@ -7,7 +8,8 @@ use quasar_voxel::{CellHit, Face, TieBreak, moved_bounds, traverse};
 use rapier3d::dynamics::{MassProperties, RigidBody, RigidBodyHandle, RigidBodySet};
 use rapier3d::geometry::{ColliderBuilder, ColliderHandle, ColliderSet, SharedShape};
 use rapier3d::math::Pose;
-use rapier3d::parry::shape::Voxels as Cubes;
+use rapier3d::parry::query::details::intersection_test_cuboid_cuboid;
+use rapier3d::parry::shape::{Cuboid, Voxels as Cubes};
 use rapier3d::pipeline::PhysicsWorld as RapierWorld;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -332,6 +334,45 @@ impl VoxelMass {
             }
         }
     }
+}
+
+/// Whether any piece of a body is more than a cell deep in a chunk that is
+/// missing. The box around all of it may say so when nothing is there: it has
+/// empty corners, and Parry makes it larger than the blocks.
+fn is_in(
+    world: &RapierWorld,
+    body: &RigidBody,
+    (place, base, scale): (Pose, IVec3, Vec3),
+    [first, last]: [IVec3; 2],
+    missing: impl Fn(IVec3) -> bool,
+) -> bool {
+    let half = scale * (EDGE as f32 / 2.0);
+    let chunk = Cuboid::new(half);
+    let own = body.colliders().iter();
+    own.filter_map(|h| world.colliders.get(*h)).any(|collider| {
+        let from = place.inverse() * *collider.position();
+        let around = collider.shape().compute_aabb(&from);
+        let [lo, hi] = [around.mins, around.maxs].map(|v| {
+            let cell = base + (v / scale).floor().as_ivec3();
+            split(cell).0.clamp(first - 1, last + 1)
+        });
+        let chunks = chunks_in(lo.max(first), hi.min(last)).map(IVec3::from);
+        let gone: Vec<IVec3> = chunks.filter(|at| missing(*at)).collect();
+        if gone.is_empty() {
+            return false;
+        }
+        pieces_of(collider).iter().any(|piece| {
+            // Less than a cell doesn't count, as in `claim`.
+            let core = (piece.half - scale.min_element()).max(Vec3::splat(1e-3));
+            let core = Cuboid::new(core);
+            let pose = from * piece.pose();
+            gone.iter().any(|at| {
+                let middle = (*at * EDGE - base).as_vec3() * scale + half;
+                let way = Pose::from_translation(middle).inverse() * pose;
+                intersection_test_cuboid_cuboid(&way, &chunk, &core)
+            })
+        })
+    })
 }
 
 /// What [`VoxelGrid::follow`] found out about the movers.
@@ -1017,11 +1058,13 @@ impl<K: Copy + Ord> VoxelGrid<K> {
 
     /// Works out which chunks of ground the movers need. All of them have to
     /// be there each time. One that is in a chunk that is not loaded, with its
-    /// middle or by more than a cell, is held. Adds to `found`. `layers` are
+    /// middle or by more than a cell, is held. Without a
+    /// [`body`](Mover::body), the box around it counts. Adds to `found`. `layers` are
     /// the chunks upwards that the world has, and `missing` says which of them
     /// are not loaded.
     pub fn follow(
         &mut self,
+        world: &RapierWorld,
         movers: &[Mover<K>],
         layers: Range<i32>,
         missing: impl Fn(IVec3) -> bool,
@@ -1030,14 +1073,26 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         self.round += 1;
         let moved = std::mem::take(&mut self.moved);
         let inside = self.inside();
-        let missing = |c: &Claim| {
-            let [first, last] = c.inside;
-            chunks_in(first, last).any(|at| missing(IVec3::from(at)))
+        let frame = (self.place, self.base, self.scale);
+        let is_stuck = |mover: &Mover<K>, claim: &Claim| {
+            let [first, last] = claim.inside;
+            let mut all = chunks_in(first, last).map(IVec3::from);
+            // Mostly everything is there.
+            if !all.any(&missing) {
+                return false;
+            }
+            let Some(body) = mover.body.and_then(|b| world.bodies.get(b)) else {
+                return true;
+            };
+            let center = frame.1 + inside.transform_point3(mover.center).floor().as_ivec3();
+            let center = split(center).0;
+            let is_near = center.cmpge(first).all() && center.cmple(last).all();
+            is_near && missing(center) || is_in(world, body, frame, claim.inside, &missing)
         };
         for mover in movers {
             let old = self.claims.get_mut(&mover.id);
             if let Some(old) = old.filter(|_| mover.asleep && !moved) {
-                if missing(old) {
+                if is_stuck(mover, old) {
                     found.held.insert(mover.id);
                 } else {
                     old.seen = self.round;
@@ -1047,7 +1102,7 @@ impl<K: Copy + Ord> VoxelGrid<K> {
             let Some(new) = self.claim(mover, &inside, &layers) else {
                 continue;
             };
-            if missing(&new) {
+            if is_stuck(mover, &new) {
                 found.held.insert(mover.id);
                 continue;
             }

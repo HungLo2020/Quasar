@@ -1067,3 +1067,81 @@ fn what_is_tied_to_a_ship_waits_for_the_ground_with_it() {
         near(game.at(arm), Vec3::Y * 2.0, 0.05);
     }
 }
+
+/// Moves a part of blocks that is tied to a ship, and says where it gets.
+fn flush(ship: &[[IVec3; 2]], size: IVec3, at: Vec3, joint: Joint) -> (Vec3, f32) {
+    let mut game = no_gravity();
+    let hull = game.ship(IVec3::ONE, Transform::IDENTITY);
+    for [from, to] in ship {
+        game.blocks(hull).fill(*from, *to, "stone").unwrap();
+    }
+    let part = game.ship(size, Transform::from_translation(at));
+    let mut entity = game.app.world_mut().entity_mut(part);
+    entity.insert((joint, ChildOf(hull)));
+    for _ in 0..60 {
+        game.app.update();
+    }
+    (game.at(part) - at, hinge_angle(&game, part))
+}
+
+#[test]
+fn a_part_that_fits_exactly_moves_with_slack() {
+    // A plate over a shaft as wide as it is, which goes down two blocks.
+    let shaft = [
+        [IVec3::new(0, 0, 0), IVec3::new(4, 2, 0)],
+        [IVec3::new(0, 0, 4), IVec3::new(4, 2, 4)],
+        [IVec3::new(0, 0, 0), IVec3::new(0, 2, 4)],
+        [IVec3::new(4, 0, 0), IVec3::new(4, 2, 4)],
+    ];
+    let bottom = [IVec3::new(0, 0, 0), IVec3::new(4, 0, 4)];
+    let sink = |slack: f32, ship: &[[IVec3; 2]]| {
+        let joint = Joint {
+            joint: JointKind::Slider {
+                axis: [0.0, 1.0, 0.0],
+                limits: [-2.0, 2.0],
+            },
+            motor_speed: 2.0,
+            motor_force: 5000.0,
+            motor_target: Some(-2.0),
+            collide: true,
+            collide_slack: slack,
+            ..Joint::default()
+        };
+        flush(ship, IVec3::new(3, 1, 3), Vec3::new(1.0, 3.0, 1.0), joint)
+            .0
+            .y
+    };
+    assert!(sink(0.0, &shaft) > -0.1, "it jams");
+    let down = sink(0.1, &shaft);
+    assert!((down + 2.0).abs() < 0.02, "{down}");
+    // The ground of a shaft one block deeper stops it still.
+    let closed: Vec<_> = shaft.into_iter().chain([bottom]).collect();
+    let down = sink(
+        0.1,
+        &[&closed[..], &[[IVec3::ONE, IVec3::new(3, 1, 3)]]].concat(),
+    );
+    assert!((-1.2..-0.95).contains(&down), "{down}");
+
+    // An arm that turns past a wall as far away as it is long.
+    let turn = |slack: f32, wall: i32| {
+        let joint = Joint {
+            joint: JointKind::Hinge {
+                axis: [0.0, 0.0, 1.0],
+                limits: [-120.0, 120.0],
+            },
+            anchor: [0.5, 0.5, 0.5],
+            motor_speed: 60.0,
+            motor_force: 5000.0,
+            motor_target: Some(-100.0),
+            collide: true,
+            collide_slack: slack,
+            ..Joint::default()
+        };
+        let wall = [[IVec3::new(wall, 0, 0), IVec3::new(wall, 9, 2)]];
+        flush(&wall, IVec3::new(1, 3, 1), Vec3::new(1.0, 5.0, 1.0), joint).1
+    };
+    let (stuck, past, stopped) = (turn(0.0, 4), turn(0.1, 4), turn(0.1, 3));
+    assert!(stuck.abs() < 90.0, "{stuck}");
+    assert!((past.abs() - 100.0).abs() < 1.0, "{past}");
+    assert!((20.0..70.0).contains(&stopped.abs()), "{stopped}");
+}

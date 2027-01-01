@@ -488,6 +488,10 @@ pub struct Joint {
     /// are tied. Edges next to a hinge would jam it otherwise: 0.75 is enough
     /// for doors and ramps one unit thick.
     pub collide_beyond: f32,
+    /// With `collide`, how deep they get into each other before they push each
+    /// other apart. Parts that fit a gap exactly, such as a piston in its shaft,
+    /// jam without: 0.1 is enough for most.
+    pub collide_slack: f32,
     /// How the body is turned on the other one where the joint's angles are 0.
     /// Without it that is how it is turned when the joint is made. With it, a
     /// door can start half open.
@@ -514,6 +518,7 @@ impl Default for Joint {
             motor_target: None,
             collide: false,
             collide_beyond: 0.0,
+            collide_slack: 0.0,
             rest: None,
         }
     }
