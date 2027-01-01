@@ -280,6 +280,9 @@ struct Changes {
     parents: Vec<Entity>,
     colliders: Vec<Entity>,
     joints: Vec<Entity>,
+    /// Everything that has a [`Tie`], changed or not: whether it holds depends
+    /// on both ends.
+    ties: Vec<Entity>,
 }
 
 impl Changes {
@@ -335,10 +338,14 @@ impl Changes {
                 all.entry(*level).or_default().colliders.push(e);
             }
         }
-        type Tie = (With<Joint>, Or<(Changed<Joint>, Changed<InLevel>)>);
-        let mut found = world.query_filtered::<(Entity, &InLevel), Tie>();
+        type Tied = (With<Joint>, Or<(Changed<Joint>, Changed<InLevel>)>);
+        let mut found = world.query_filtered::<(Entity, &InLevel), Tied>();
         for (e, level) in found.iter(world) {
             all.entry(*level).or_default().joints.push(e);
+        }
+        let mut found = world.query_filtered::<(Entity, &InLevel), With<Tie>>();
+        for (e, level) in found.iter(world) {
+            all.entry(*level).or_default().ties.push(e);
         }
         all
     }

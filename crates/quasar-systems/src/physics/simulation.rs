@@ -11,7 +11,7 @@ use quasar_components::multiplayer::Replica;
 use quasar_physics::{StepConfig, WorldConfig};
 use quasar_components::physics::{
     Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint, JointKind,
-    Velocity,
+    Tie, Velocity,
 };
 use quasar_components::render::{Mesh, Shape, Sprite};
 use quasar_components::{GlobalTransform, InLevel, Transform};
@@ -115,9 +115,18 @@ struct ColliderEntry {
     extras: BTreeMap<(i32, i32), Vec<ColliderHandle>>,
 }
 
+/// Which component of an entity made a joint.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Made {
+    Joint,
+    Tie,
+}
+
 struct JointEntry {
     handle: ImpulseJointHandle,
     joint: Joint,
+    /// For a [`Tie`].
+    to: Option<Entity>,
     drive: JointDrive,
     child: RigidBodyHandle,
     parent: RigidBodyHandle,
@@ -131,7 +140,7 @@ pub(super) struct Simulation {
     level: InLevel,
     bodies: BTreeMap<Entity, BodyEntry>,
     colliders: BTreeMap<Entity, ColliderEntry>,
-    joints: BTreeMap<Entity, JointEntry>,
+    joints: BTreeMap<(Entity, Made), JointEntry>,
     /// Colliders without a body that something is tied to. They get a
     /// static one, so that the two can be kept from colliding.
     posts: BTreeSet<Entity>,
@@ -233,7 +242,7 @@ impl Simulation {
     pub fn knows(&self, e: Entity) -> bool {
         self.bodies.contains_key(&e)
             || self.colliders.contains_key(&e)
-            || self.joints.contains_key(&e)
+            || [Made::Joint, Made::Tie].iter().any(|m| self.joints.contains_key(&(e, *m)))
             || self.posts.contains(&e)
             || self.failed.contains_key(&e)
     }
@@ -315,7 +324,7 @@ impl Simulation {
             }
             to.colliders.insert(e, entry);
         }
-        let joints: Vec<(Entity, ImpulseJointHandle)> = self
+        let joints: Vec<((Entity, Made), ImpulseJointHandle)> = self
             .joints
             .iter()
             .filter_map(|(e, entry)| Some((*e, moved.joint(entry.handle)?)))
@@ -512,7 +521,7 @@ impl Simulation {
                 self.place_body(world, *e, world.get::<Character>(*e).is_some());
             }
             if !alive.is_some_and(|e| e.contains::<Joint>())
-                && let Some(entry) = self.joints.remove(e)
+                && let Some(entry) = self.joints.remove(&(*e, Made::Joint))
             {
                 self.world.remove_impulse_joint(entry.handle);
             }
@@ -551,24 +560,39 @@ impl Simulation {
         let lost = self
             .joints
             .iter()
+            .filter(|((_, made), _)| *made == Made::Joint)
             .filter(|(_, j)| !self.world.impulse_joints.contains(j.handle))
-            .map(|(e, _)| *e);
+            .map(|((e, _), _)| *e);
         joints.extend(lost);
         joints.retain(|e| self.is_here(world, *e));
         for e in joints {
             if let Some(post) = self.above(world, e)
-                && !self.bodies.contains_key(&post)
                 && world.get::<Joint>(e).is_some()
             {
-                self.posts.insert(post);
-                self.place_body(world, post, false);
-                let mut own = BTreeSet::new();
-                below(world, post, &mut own, &mut BTreeSet::new());
-                for e in own {
-                    self.place_collider(world, e, root);
-                }
+                self.post(world, post, root);
             }
             self.place_joint(world, e);
+        }
+        let old = (self.joints.iter())
+            .filter(|((e, made), _)| *made == Made::Tie && !changes.ties.contains(e));
+        let old: Vec<Entity> = old.map(|((e, _), _)| *e).collect();
+        for e in old.iter().chain(&changes.ties) {
+            self.place_tie(world, *e, root);
+        }
+    }
+
+    /// Gives a collider without a body a static one, so that something can be
+    /// tied to it.
+    fn post(&mut self, world: &World, e: Entity, root: &AssetFiles) {
+        if self.bodies.contains_key(&e) {
+            return;
+        }
+        self.posts.insert(e);
+        self.place_body(world, e, false);
+        let mut own = BTreeSet::new();
+        below(world, e, &mut own, &mut BTreeSet::new());
+        for e in own {
+            self.place_collider(world, e, root);
         }
     }
 

@@ -258,6 +258,43 @@ that much later.
 
 Without components, call `PhysicsWorld::collide_beyond` and `collide_slack`.
 
+### Tying bodies that aren't in one hierarchy
+
+A `Tie` joins any two bodies while the game runs: ships that dock, a trailer, a crate on
+a magnet. Neither becomes the other's child. Insert it on one of them, and remove it to
+let go:
+
+```rust
+fn dock(commands: &mut Commands, ship: Entity, station: Entity) {
+    commands.entity(ship).insert(Tie::new(station));
+}
+
+fn hitch(commands: &mut Commands, trailer: Entity, truck: Entity) {
+    let hitch = Joint {
+        joint: JointKind::BALL,
+        anchor: [0.0, 0.0, -2.5],
+        ..Joint::default()
+    };
+    commands.entity(trailer).insert(Tie::with(truck, hitch));
+}
+
+fn undock(commands: &mut Commands, ship: Entity) {
+    commands.entity(ship).remove::<Tie>();
+}
+```
+
+`Tie::new` holds the two fast. They are tied as they are at that moment, so bring them
+together first. While the other one is gone, has no body or is in another
+[level](whole-games.md#levels), a tie holds nothing.
+
+A body can have a `Tie` besides its `Joint`. For several ties, put each on a child entity,
+such as a hook or a docking port: the joint then sits where the child is and ties the body
+above it. `to` can be such a child too.
+
+Scene files and saved games don't contain ties, because an `Entity` is another one in the
+next run. Store which two belong together and insert the tie again after loading. In
+multiplayer, only the host needs it.
+
 ## Common problems
 
 - **Things pass through each other.** Set `fast` on the quick one. That works for grids of

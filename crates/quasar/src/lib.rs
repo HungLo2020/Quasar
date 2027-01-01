@@ -242,7 +242,7 @@ pub mod prelude {
     #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
     pub use quasar_systems::physics::{
         Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint,
-        JointKind, Physics, PhysicsPlugin, PhysicsSettings, PhysicsSystems, Touch, Touching,
+        JointKind, Physics, PhysicsPlugin, PhysicsSettings, PhysicsSystems, Tie, Touch, Touching,
         Velocity,
     };
     #[cfg(feature = "scene")]

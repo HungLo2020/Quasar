@@ -330,6 +330,37 @@ fn move_all(app: &mut App, parts: &[Entity], to: InLevel, by: Vec3) {
 }
 
 #[test]
+fn a_tie_holds_when_both_are_in_the_same_level() {
+    let mut app = game();
+    app.world_mut().resource_mut::<PhysicsSettings>().gravity = Vec3::ZERO;
+    let there = Level {
+        gravity: Some(Vec3::ZERO),
+        ..Level::new("there")
+    };
+    let there = level(&mut app, there);
+    let a = spawn(&mut app, InLevel::MAIN, (cube(), at(0.0, 0.0, 0.0)));
+    let b = (cube(), at(4.0, 0.0, 0.0), Tie::new(a));
+    let b = spawn(&mut app, InLevel::MAIN, b);
+    app.run_ticks(2);
+    let push = |app: &mut App, e: Entity, x: f32| {
+        app.world_mut().get_mut::<Velocity>(e).unwrap().linear = Vec3::X * x;
+        app.run_ticks(20);
+        let x = |e| app.world().get::<Transform>(e).unwrap().translation.x;
+        x(b) - x(a)
+    };
+    move_all(&mut app, &[a, b], there, Vec3::X * 100.0);
+    assert!((push(&mut app, a, 2.0) - 4.0).abs() < 0.05);
+    // Alone in the other level it goes its way.
+    move_all(&mut app, &[a], InLevel::MAIN, Vec3::ZERO);
+    let apart = push(&mut app, b, 2.0);
+    assert!(apart > 4.5, "{apart}");
+    move_all(&mut app, &[b], InLevel::MAIN, Vec3::ZERO);
+    app.run_ticks(2);
+    let apart = push(&mut app, a, 0.0);
+    assert!((push(&mut app, a, 5.0) - apart).abs() < 0.05);
+}
+
+#[test]
 fn what_is_tied_together_goes_to_another_level_without_a_jolt() {
     let by = Vec3::new(8.0, 0.0, -4.0);
     let run = |moves: bool| {

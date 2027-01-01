@@ -465,7 +465,8 @@ fn stiffness() -> f32 {
 }
 
 /// Ties a [`Body`] to the closest body, character or collider above it in
-/// the hierarchy, or to the spot it is at when it has none.
+/// the hierarchy, or to the spot it is at when it has none. [`Tie`] ties it to
+/// any other.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Joint {
@@ -500,6 +501,36 @@ pub struct Joint {
     /// Without it that is how it is turned when the joint is made. With it, a
     /// door can start half open.
     pub rest: Option<Quat>,
+}
+
+/// Ties two bodies that are not in one hierarchy: two ships that dock, a truck
+/// and its trailer, a magnet and what it picked up. Insert it on either of
+/// them, and remove it to let go.
+///
+/// They are tied as they are when both are there. While `to` is gone, has no
+/// body or is in another level, it holds nothing. An end that has no body of
+/// its own, such as a hook on a ship, stands for the closest body above it. So
+/// for several ties, put each on a child of the body.
+///
+/// It is not part of scene files or saved games, because it names an entity of
+/// this run: insert it again after loading.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct Tie {
+    /// The other one. The joint sees it as it sees the body above.
+    pub to: Entity,
+    pub joint: Joint,
+}
+
+impl Tie {
+    /// Holds the two fast, as they are.
+    pub fn new(to: Entity) -> Self {
+        Self::with(to, Joint::default())
+    }
+
+    /// Ties them with any joint.
+    pub fn with(to: Entity, joint: Joint) -> Self {
+        Self { to, joint }
+    }
 }
 
 impl JointKind {

@@ -1,6 +1,8 @@
 //! The physics components in a running game, in 2D and 3D.
 use quasar_components::render::{Mesh, Shape, Sprite};
-use quasar_components::{AssetRoot, ComponentsPlugin, Floats, InLiquid, Transform};
+use quasar_components::{
+    AssetRoot, ComponentsPlugin, Floats, GlobalTransform, InLiquid, Transform,
+};
 use quasar_math::{Quat, Vec3};
 use quasar_runtime::prelude::*;
 use quasar_systems::physics::*;
@@ -743,6 +745,134 @@ fn lifts_carry_and_push() {
             0.3,
             d,
         );
+    });
+}
+
+#[test]
+fn a_tie_holds_any_two_bodies_while_both_are_there() {
+    both(|mut app, d| {
+        let floating = |x: f32, y: f32| {
+            let body = Body {
+                gravity: 0.0,
+                ..Body::default()
+            };
+            (body, Collider::cuboid(1.0, 1.0, 1.0), at(x, y, 0.0))
+        };
+        let pushed = |x: f32| Velocity {
+            linear: v(x, 0.0, 0.0),
+            angular: Vec3::ZERO,
+        };
+        let world = app.world_mut();
+        let a = world.spawn(floating(0.0, 0.0)).id();
+        let b = world.spawn((floating(3.0, 0.0), pushed(4.0))).id();
+        world.entity_mut(b).insert(Tie::new(a));
+        let gap = |app: &App, a, b| place(app, b) - place(app, a);
+        app.run_ticks(40);
+        near(gap(&app, a, b).distance(v(3.0, 0.0, 0.0)), 0.0, 0.05, d);
+        assert!(place(&app, a).x > 1.5, "{}", place(&app, a));
+        // Neither became the other's child, and nothing falls with gravity.
+        assert!(app.world().get::<ChildOf>(b).is_none());
+
+        // What it is tied to goes: it is free, and not held where it is.
+        let before = place(&app, b).x;
+        app.world_mut().entity_mut(a).despawn();
+        app.run_ticks(20);
+        assert!(place(&app, b).x > before + 1.0, "it flies on");
+
+        // To one that gets its body later, from where they are then.
+        let world = app.world_mut();
+        let c = world.spawn(at(0.0, 5.0, 0.0)).id();
+        world.entity_mut(b).insert((Tie::new(c), pushed(1.0)));
+        app.run_ticks(10);
+        let here = gap(&app, c, b);
+        app.world_mut().entity_mut(c).insert(floating(0.0, 5.0));
+        app.run_ticks(40);
+        near(gap(&app, c, b).length(), here.length(), 0.1, d);
+        assert!(place(&app, c).x > 0.3, "{}", place(&app, c));
+
+        // To a wall that has no body of its own.
+        let wall = (Collider::cuboid(1.0, 1.0, 1.0), at(-20.0, 0.0, 0.0));
+        let world = app.world_mut();
+        let wall = world.spawn(wall).id();
+        let hung = (floating(-20.0, -3.0), pushed(5.0), Tie::new(wall));
+        let hung = world.spawn(hung).id();
+        app.run_ticks(20);
+        near(
+            place(&app, hung).distance(v(-20.0, -3.0, 0.0)),
+            0.0,
+            0.05,
+            d,
+        );
+    });
+}
+
+/// A truck with two hooks, each with a trailer on a rope, and a joint to
+/// what is above it besides.
+#[test]
+fn ties_on_children_tie_their_body_to_several() {
+    both(|mut app, _| {
+        let light = |x: f32, y: f32| {
+            let body = Body {
+                gravity: 0.0,
+                ..Body::default()
+            };
+            (body, Collider::cuboid(1.0, 1.0, 1.0), at(x, y, 0.0))
+        };
+        let world = app.world_mut();
+        let post = world.spawn((Collider::cuboid(0.2, 0.2, 0.2), at(0.0, 9.0, 0.0)));
+        let post = post.id();
+        // It slides along x only.
+        let slides = Joint {
+            joint: JointKind::Slider {
+                axis: [1.0, 0.0, 0.0],
+                limits: [0.0; 2],
+            },
+            ..Joint::default()
+        };
+        let truck = world.spawn((light(0.0, -9.0), slides, ChildOf(post))).id();
+        let trailers = [2.0, -2.0].map(|y| world.spawn(light(-3.0, y)).id());
+        let hooks = [(0.5, trailers[0]), (-0.5, trailers[1])].map(|(y, to)| {
+            let rope = Joint {
+                joint: JointKind::Rope { length: 3.0 },
+                parent_anchor: [0.5, 0.0, 0.0],
+                ..Joint::default()
+            };
+            let hook = (at(-0.5, y, 0.0), Tie::with(to, rope), ChildOf(truck));
+            world.spawn(hook).id()
+        });
+        app.run_ticks(5);
+        app.world_mut().get_mut::<Velocity>(truck).unwrap().linear = v(6.0, 0.0, 0.0);
+        app.run_ticks(60);
+        let truck_at = place(&app, truck);
+        assert!(truck_at.x > 4.0 && truck_at.y == -9.0, "{truck_at}");
+        for (trailer, hook) in trailers.into_iter().zip(hooks) {
+            assert!(place(&app, trailer).x > -2.0, "it is pulled along");
+            let hook = app.world().get::<GlobalTransform>(hook).unwrap();
+            let trailer = app.world().get::<GlobalTransform>(trailer).unwrap();
+            let end = trailer.0.transform_point3(v(0.5, 0.0, 0.0));
+            let length = end.distance(hook.translation());
+            assert!(length < 3.1, "{length}");
+        }
+        // Without one hook, the other still holds.
+        app.world_mut().entity_mut(hooks[0]).despawn();
+        app.run_ticks(2);
+        let count = |app: &App| {
+            let physics = app.world().resource::<Physics>();
+            match physics.dimensions() {
+                Dimensions::Two => physics.dim2().unwrap().raw().impulse_joints.len(),
+                Dimensions::Three => physics.dim3().unwrap().raw().impulse_joints.len(),
+            }
+        };
+        assert_eq!(count(&app), 2, "a slider and a rope");
+        // Changing the joint keeps it one; another end replaces it.
+        let mut tie = app.world_mut().get_mut::<Tie>(hooks[1]).unwrap();
+        tie.to = trailers[0];
+        tie.joint.collide = true;
+        app.run_ticks(2);
+        assert_eq!(count(&app), 2);
+        app.world_mut().get_mut::<Tie>(hooks[1]).unwrap().to = truck;
+        app.run_ticks(2);
+        assert_eq!(count(&app), 1, "nothing is tied to itself");
     });
 }
 

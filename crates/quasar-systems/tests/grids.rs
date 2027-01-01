@@ -1058,6 +1058,83 @@ fn what_is_tied_to_a_fast_ship_stops_with_it() {
     }
 }
 
+/// Where `b` is as seen from `a`.
+fn from(game: &Game, a: Entity, b: Entity) -> Transform {
+    let [a, b] = [a, b].map(|e| game.get::<GlobalTransform>(e).0);
+    let (_, rotation, translation) = (a.inverse() * b).to_scale_rotation_translation();
+    Transform {
+        translation,
+        rotation,
+        ..Transform::IDENTITY
+    }
+}
+
+/// Two ships that touch, one 20 or 200 times as heavy as the other, and
+/// engines that push one of them.
+#[test]
+fn ships_of_very_different_weight_dock_and_part() {
+    let turn = Quat::from_rotation_y(0.5);
+    for size in [IVec3::new(8, 5, 8), IVec3::new(20, 8, 20)] {
+        for (light_pushes, light_ties) in [(true, true), (true, false), (false, true)] {
+            let mut game = no_gravity();
+            let big = game.ship(size, Transform::IDENTITY.with_rotation(turn));
+            let beside = Transform::from_translation(turn * Vec3::new(size.x as f32, 1.0, 2.0));
+            let small = game.ship(IVec3::new(4, 1, 4), beside.with_rotation(turn));
+            game.app.run_ticks(2);
+            let start = from(&game, big, small);
+            let (own, to) = if light_ties {
+                (small, big)
+            } else {
+                (big, small)
+            };
+            let pushed = if light_pushes { small } else { big };
+            let world = game.app.world_mut();
+            world.entity_mut(own).insert(Tie::new(to));
+            let push = Vec3::new(3.0, 1.0, 8.0) * size.element_product() as f32 / 10.0;
+            world.entity_mut(pushed).insert(Force {
+                push,
+                ..Force::default()
+            });
+            for _ in 0..300 {
+                game.app.run_ticks(1);
+                let now = from(&game, big, small);
+                near(now.translation, start.translation, 0.02);
+                assert!(now.rotation.angle_between(start.rotation) < 0.01);
+            }
+            assert!(game.get::<Velocity>(big).linear.length() > 10.0);
+            // Let go, the one with the engine flies off alone.
+            let world = game.app.world_mut();
+            world.entity_mut(own).remove::<Tie>();
+            let mut force = world.get_mut::<Force>(pushed).unwrap();
+            force.push = turn * Vec3::X * if light_pushes { 200.0 } else { -20000.0 };
+            game.app.run_ticks(40);
+            let gap = from(&game, big, small).translation.x - start.translation.x;
+            assert!(gap > 1.0, "{gap}");
+        }
+    }
+}
+
+#[test]
+fn a_ship_that_docked_waits_for_the_ground_of_both() {
+    let mut game = space();
+    game.ground();
+    // One is over loaded ground and the other is not.
+    for _ in 0..200 {
+        game.app.update();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let far = game.ship(IVec3::new(2, 1, 2), Transform::from_xyz(400.0, 80.0, 0.0));
+    let here = game.ship(IVec3::new(2, 1, 2), Transform::from_xyz(0.0, 80.0, 0.0));
+    let free = game.ship(IVec3::new(2, 1, 2), Transform::from_xyz(8.0, 80.0, 0.0));
+    (game.app.world_mut().entity_mut(here)).insert(Tie::new(far));
+    for _ in 0..10 {
+        game.app.update();
+    }
+    assert!(game.at(free).y < 79.5, "{}", game.at(free));
+    near(game.at(far), Vec3::new(400.0, 80.0, 0.0), 0.05);
+    near(game.at(here), Vec3::new(0.0, 80.0, 0.0), 0.05);
+}
+
 /// Out there the ground is never loaded.
 #[test]
 fn what_is_tied_to_a_ship_waits_for_the_ground_with_it() {

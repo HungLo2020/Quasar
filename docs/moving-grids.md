@@ -56,7 +56,8 @@ place.
 
 A door, crane or rotor is another grid below the ship in the scene, with its own
 `Body` and a `Joint`. Joints handle a heavy load at the end of a light arm badly:
-make the arm denser, use fewer parts, or raise `Body::joint_steps`.
+make the arm denser, use fewer parts, or raise `Body::joint_steps`. Two ships that each fly
+on their own dock with a [`Tie`](physics.md#tying-bodies-that-arent-in-one-hierarchy).
 
 A grid at rest costs almost nothing until something touches it or its blocks
 change. An edit rebuilds only the chunks it touched. Grids that use the same

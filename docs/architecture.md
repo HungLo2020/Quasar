@@ -51,7 +51,7 @@ has to move into the library, not a pattern to follow.
 
 | Library | Components that use it | Only in the library | Still in the component |
 |---|---|---|---|
-| `quasar-physics` | `Body`, `Velocity`, `Force`, `Collider`, `Touching`, `Joint`, `Character`, `CharacterState`, `Vehicle`, `VehicleState`, `Wheel`, `WheelState`, `Seat`, `Sitting` | Raw Rapier handles, snapshots, smooth voxel ground | |
+| `quasar-physics` | `Body`, `Velocity`, `Force`, `Collider`, `Touching`, `Joint`, `Tie`, `Character`, `CharacterState`, `Vehicle`, `VehicleState`, `Wheel`, `WheelState`, `Seat`, `Sitting` | Raw Rapier handles, snapshots, smooth voxel ground | |
 | `quasar-nav` | `Agent`, `NavLink`, `AgentState` | Navigation meshes, flow fields | |
 | `quasar-decide` | `BehaviourTree`, `BehaviourTreeState` | | |
 | `quasar-animation` | `Animation`, `AnimationState`, `AnimationLayers`, `AnimationEvents`, `Animator`, `AnimatorState`, `OnBone`, `MovesBone`, `RootMotion`, `RootMoved`, `Ragdoll`, `LimbOf`, `Limbs`, `Limp`, `PropertyClips` | State machines in every layer, clips for arbitrary values | |

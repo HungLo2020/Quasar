@@ -74,7 +74,7 @@ defaults as JSON.
 | [Particles](particles.md) | `Particles` |
 | [UI](game-ui.md) | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiDrag`, `UiDrop`, `UiTip`, `UiEffect` |
 | [Audio](audio.md) | `Sound`, `SoundListener` |
-| [Physics](physics.md) | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint`, `Seat` |
+| [Physics](physics.md) | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint`, `Tie`, `Seat` |
 | [Vehicles](vehicles.md) | `Vehicle`, `Wheel`, `ChaseCamera` |
 | [Pathfinding](nav.md) | `Agent`, `NavLink` |
 | [Tile worlds](tile-worlds.md) | `TileMap`, `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
