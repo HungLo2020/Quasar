@@ -112,6 +112,15 @@ show. `leave()` ends the session.
 When the host leaves, players get a `MultiplayerEnded` message. The host gets
 `PlayerJoined` and `PlayerLeft`, and can remove someone with `kick`.
 
+On the joining computer the last game's entities stay after a connection ends,
+so the game can show its final scene until it returns to the menu. Close that
+scene before joining again. If you create shared entities in code instead of
+using `Scenes`, your game's teardown must also dispose of the old session's
+entities and resources before reusing the same `App`. This includes the local
+player and its predictions, not just entities marked `Replica`: a new host
+may use the same network IDs for different things. Preserve unrelated local
+state, and start the next join only after the old session's teardown.
+
 By default up to 8 can play, including the host. Change
 `MultiplayerSettings::most`.
 
