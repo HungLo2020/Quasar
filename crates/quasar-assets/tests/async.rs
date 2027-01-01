@@ -310,6 +310,59 @@ fn async_invalidation_is_ordered_and_reports_a_revision() {
     assert!(take(&mut reloaded).unwrap().revision > revision);
 }
 
+/// Loader settings can change on the asset worker without recreating it.
+struct PrefixLoader(&'static str);
+impl AssetLoader for PrefixLoader {
+    type Asset = Text;
+    fn load(&self, context: &LoadContext<'_>) -> Result<Text, quasar_assets::AssetError> {
+        Ok(Text(format!(
+            "{}{}",
+            self.0,
+            String::from_utf8_lossy(context.bytes())
+        )))
+    }
+}
+
+#[test]
+fn loader_replacement_on_the_worker_supersedes_only_affected_results() {
+    let mut source = MemorySource::new("reconfigured");
+    source.insert("base.txt", b"base".to_vec()).unwrap();
+    source.insert("child.txt", b"child".to_vec()).unwrap();
+    let mut server = AssetServer::new();
+    server.mount("", Arc::new(source)).unwrap();
+    server
+        .register_named("active", PrefixLoader("old:"))
+        .register_named("other", PrefixLoader("other:"))
+        .register(ChildLoader);
+    let server = AsyncAssetServer::new(server, AsyncConfig::default()).unwrap();
+    let load =
+        |name| take(&mut server.load_named::<PrefixLoader>(name, "base.txt").unwrap()).unwrap();
+    let (old, other) = (load("active"), load("other"));
+    let child = take(&mut server.load::<ChildLoader>("child.txt").unwrap()).unwrap();
+    let before = server.revision();
+
+    let mut changed = server
+        .run(|server| {
+            server.register_named("active", PrefixLoader("new:"));
+            server.revision()
+        })
+        .unwrap();
+    let revision = changed.wait(Duration::from_secs(3)).unwrap().unwrap();
+    assert_eq!(revision, before + 1);
+    let now = load("active");
+    let new_child = take(&mut server.load::<ChildLoader>("child.txt").unwrap()).unwrap();
+    // The subsequent loads also establish that the worker has finished the reconfiguration.
+    assert!(server.revision() >= revision);
+    assert_eq!((&*old.handle.0, &*now.handle.0), ("old:base", "new:base"));
+    assert_eq!(now.revision, revision);
+    assert_ne!(old.handle.id(), now.handle.id());
+    assert_ne!(child.handle.id(), new_child.handle.id());
+    assert!(old.is_stale(revision) && child.is_stale(revision));
+    assert!(!now.is_stale(revision) && !new_child.is_stale(revision));
+    assert!(!other.is_stale(revision));
+    assert_eq!(other.handle.id(), load("other").handle.id());
+}
+
 #[test]
 fn bytes_loader_works_through_the_async_worker() {
     let mut server = AssetServer::new();
