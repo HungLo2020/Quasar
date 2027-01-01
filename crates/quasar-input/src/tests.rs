@@ -878,6 +878,43 @@ fn consuming_input_also_hides_its_events() {
 }
 
 #[test]
+fn scroll_consumption_propagates_across_frame_copies_without_hiding_other_input() {
+    for (lines, pixels) in [
+        ((0.0, -3.0), (0.0, 0.0)),
+        ((0.0, 0.0), (12.0, -48.0)),
+        ((2.0, -1.0), (-24.0, 12.0)),
+    ] {
+        let mut input = InputState::default();
+        input.cursor_moved(10.0, 20.0);
+        input.key_event(Some(Key::KeyA), KeyState::Pressed, Some("a"));
+        input.scroll(lines, pixels);
+        input.relative_motion = (3.0, 4.0);
+        let mut frame = input.frame(1);
+        let mut ui = frame.clone();
+        assert!(ui.consume_scroll());
+        assert!(!ui.consume_scroll(), "one consumer must not take it twice");
+        frame.consume_as(&ui);
+        frame.apply_consumption(&mut input);
+        for view in [&ui, &frame, &input.frame(2)] {
+            assert_eq!(view.scroll_lines(), (0.0, 0.0));
+            assert_eq!(view.scroll_pixels(), (0.0, 0.0));
+            assert!(
+                view.events()
+                    .iter()
+                    .all(|event| !matches!(event, InputEvent::Scroll { .. }))
+            );
+            assert_eq!(view.cursor_physical(), Some((10.0, 20.0)));
+            assert_eq!(view.relative_motion(), (3.0, 4.0));
+            assert!(view.held(Key::KeyA) && view.pressed(Key::KeyA));
+            assert_eq!(view.text(), "a");
+            assert!(
+                matches!(view.events(), [InputEvent::CursorMoved { .. }, InputEvent::Key { text: Some(text), .. }] if text == "a")
+            );
+        }
+    }
+}
+
+#[test]
 fn pending_events_are_bounded() {
     let mut input = InputState::default();
     for index in 0..(MAX_PENDING_EVENTS * 2) {

@@ -82,6 +82,7 @@ With `input` and `render2d`, a frame looks like this:
 <!-- sample: use quasar::input::FrameInput; use quasar_render_2d::Canvas; use quasar_ui::Edges;
 let (mut input, mut ui, mut canvas): (FrameInput, quasar_ui::Ui, Canvas) = todo!(); let window = quasar_ui::Rect::ZERO; let dt = 0.0; -->
 ```rust
+use quasar::input::{Button, MouseButton};
 use quasar_ui::{BitmapTextMeasure, UiBindings, UiRenderer, events_from_frame_input};
 
 let mut painter = UiRenderer::new(); // keep it between frames
@@ -89,16 +90,31 @@ let mut painter = UiRenderer::new(); // keep it between frames
 let events = events_from_frame_input(&input, &UiBindings::default());
 let frame = ui.apply_events(&events, window, 1.0, Edges::ZERO, &BitmapTextMeasure, dt);
 if frame.consumed_pointer {
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle,
+                   MouseButton::Back, MouseButton::Forward] {
+        input.consume_button_and_actions(Button::Mouse(button));
+    }
     input.consume_pointer();
+    input.consume_scroll();
 }
 if frame.consumed_keyboard {
     input.consume_keyboard();
+}
+if frame.consumed_text {
+    input.consume_text();
 }
 painter.draw(&mut canvas, &ui);
 ```
 
 `consumed_pointer`, `consumed_keyboard` and `consumed_text` say what the UI used.
-Consume the same input so that a click on a button doesn't also fire a weapon.
+Consume the same input before later game or application systems read it.
+`consume_pointer` hides pointer position and button events, not scrolling or
+bound actions. Use `consume_button_and_actions` before it for the mouse buttons
+your application binds (including any additional `MouseButton::Other` values),
+and `consume_scroll` for the wheel. Committed text is consumed separately from
+keyboard transitions. Relative motion likewise has its own
+`consume_relative_motion` method; consume it when a modal or pointer policy
+must block mouse look, not simply whenever the UI handles a click.
 
 The arrow keys, Tab, Enter and Escape work without setup. For a gamepad or other
 keys, [bind](input.md#actions) the actions `ui_up`, `ui_down`, `ui_left`,
