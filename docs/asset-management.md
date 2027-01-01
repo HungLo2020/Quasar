@@ -155,7 +155,8 @@ fn load_dialogue() -> Result<(), AssetError> {
 ```
 
 - `mount` puts a source at a path prefix. The longest matching prefix wins. Cached assets
-  that the new source now provides are dropped, so the next `load` reads them from there.
+  whose source resolution changes are dropped, including assets hidden by a more
+  specific mount. The next `load` uses the new source or reports a missing file.
 - A `Handle` keeps its value alive, also after the cache has dropped it. The cache drops
   the assets that weren't used for longest, and never one with a live handle, so it can
   exceed the budget. There is no limit until you set one.
