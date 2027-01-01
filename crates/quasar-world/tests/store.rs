@@ -300,6 +300,87 @@ fn store_worker_reports_write_errors_to_the_tick() {
     );
 }
 
+/// Unlike a write failure, a failed durability barrier can leave readable bytes
+/// in the store. A later successful barrier must not erase the earlier error.
+#[test]
+fn store_worker_reports_sync_failure_and_retries_the_barrier() {
+    struct SyncStore {
+        inner: MemoryStore,
+        durable: MemoryStore,
+        sync_calls: usize,
+    }
+
+    impl CellStore for SyncStore {
+        fn read(&self, level: &str, cell: Cell) -> Result<Option<Vec<u8>>, StoreError> {
+            self.inner.read(level, cell)
+        }
+
+        fn write(&mut self, level: &str, cell: Cell, bytes: &[u8]) -> Result<(), StoreError> {
+            self.inner.write(level, cell, bytes)
+        }
+
+        fn delete(&mut self, level: &str, cell: Cell) -> Result<bool, StoreError> {
+            self.inner.delete(level, cell)
+        }
+
+        fn cells(&self, level: &str) -> Result<Vec<Cell>, StoreError> {
+            self.inner.cells(level)
+        }
+
+        fn sync(&mut self) -> Result<(), StoreError> {
+            self.sync_calls += 1;
+            if self.sync_calls == 1 {
+                return Err(std::io::Error::other("injected sync failure").into());
+            }
+            self.durable = self.inner.clone();
+            Ok(())
+        }
+    }
+
+    let worker = StoreWorker::new(SyncStore {
+        inner: MemoryStore::new(),
+        durable: MemoryStore::new(),
+        sync_calls: 0,
+    })
+    .unwrap();
+    let cell = Cell::column(2, 3);
+    worker.save("a", cell, vec![1]);
+    worker.save("b", cell, vec![2]);
+
+    let first = worker.flush().unwrap_err();
+    assert!(first.contains("injected sync failure"), "{first}");
+    // The queued operations finished, but their durability barrier did not.
+    worker.read_with(|store| {
+        assert_eq!(store.sync_calls, 1);
+        assert_eq!(store.inner.read("a", cell).unwrap(), Some(vec![1]));
+        assert_eq!(store.inner.read("b", cell).unwrap(), Some(vec![2]));
+        assert_eq!(store.durable.read("a", cell).unwrap(), None);
+        assert_eq!(store.durable.read("b", cell).unwrap(), None);
+    });
+
+    // Even a successful retry reports the earlier error until it is collected.
+    assert_eq!(worker.flush().unwrap_err(), first);
+    worker.read_with(|store| {
+        assert_eq!(store.sync_calls, 2);
+        assert_eq!(store.durable.read("a", cell).unwrap(), Some(vec![1]));
+        assert_eq!(store.durable.read("b", cell).unwrap(), Some(vec![2]));
+    });
+    let errors = worker.take_errors();
+    assert_eq!(errors.len(), 1);
+    assert!(matches!(&errors[0].2, StoreError::Io(e) if e.to_string() == "injected sync failure"));
+    assert!(worker.take_errors().is_empty());
+
+    // The worker remains usable, and flushing also covers queued deletes.
+    worker.delete("a", cell);
+    worker.flush().unwrap();
+    worker.read_with(|store| {
+        assert_eq!(store.sync_calls, 3);
+        assert_eq!(store.durable.read("a", cell).unwrap(), None);
+        assert_eq!(store.durable.read("b", cell).unwrap(), Some(vec![2]));
+    });
+    assert!(worker.take_errors().is_empty());
+}
+
 #[test]
 fn a_position_is_in_a_cell() {
     assert_eq!(
