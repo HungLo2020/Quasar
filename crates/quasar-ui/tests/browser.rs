@@ -167,6 +167,39 @@ fn enter_in_the_search_takes_the_best() {
 }
 
 #[test]
+fn enter_in_the_search_opens_nothing_that_is_off() {
+    let part = |id: u32, on: bool| {
+        let part = Record::new(id, format!("Spare {id}")).category("Engines");
+        part.enabled(on)
+    };
+    let mut page = page(ListOptions::single(20.0));
+    page.browser.set_records([part(777, true)]);
+    page.click(page.browser.search_node().unwrap(), |_| {});
+    page.key(|input| input.text = "spare".into());
+    page.key(|input| input.activate = true);
+    assert_eq!(
+        page.news,
+        [BrowserEvent::Selected, BrowserEvent::Opened(777)]
+    );
+    page.browser.set_records([part(777, false)]);
+    page.key(|input| input.activate = true);
+    assert!(page.news.is_empty());
+    assert_eq!(page.selected(), [777]);
+    page.browser.set_records([part(777, true)]);
+    page.key(|input| input.activate = true);
+    assert_eq!(page.news, [BrowserEvent::Opened(777)]);
+    // Another one that is on comes instead.
+    page.browser
+        .set_records([part(777, false), part(778, true)]);
+    page.key(|input| input.activate = true);
+    assert_eq!(
+        page.news,
+        [BrowserEvent::Selected, BrowserEvent::Opened(778)]
+    );
+    assert_eq!(page.selected(), [778]);
+}
+
+#[test]
 fn several_are_selected_and_an_action_gets_them() {
     let mut page = page(ListOptions::multiple(20.0));
     let fit = page.browser.action_node("fit").unwrap();

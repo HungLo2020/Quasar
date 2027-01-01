@@ -610,6 +610,77 @@ fn missing_chunks_hold_actual_voxels_not_their_padded_bounds() {
     assert!(!held(12.0, true, false), "ground has loaded");
 }
 
+/// A cell of the ground counts, also where it is longer on one axis, and
+/// however the ground is turned.
+#[test]
+fn a_body_may_be_a_cell_deep_in_missing_chunks_of_any_shape() {
+    use quasar_math::Quat;
+    let turns = [
+        Quat::IDENTITY,
+        Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+        Quat::from_rotation_y(0.7) * Quat::from_rotation_x(0.4),
+    ];
+    let scales = [
+        Vec3::ONE,
+        Vec3::new(2.0, 1.0, 1.0),
+        Vec3::new(1.0, 2.0, 1.0),
+        Vec3::new(1.0, 1.0, 3.0),
+        Vec3::new(0.5, 1.0, 2.0),
+    ];
+    for (turn, scale, axis) in turns
+        .into_iter()
+        .flat_map(|t| scales.map(|s| (t, s)))
+        .flat_map(|(t, s)| [0, 1, 2].map(|axis| (t, s, axis)))
+    {
+        let mut way = Vec3::ZERO;
+        way[axis] = 1.0;
+        let held = |cells: f32, missing: bool| {
+            let mut world = PhysicsWorld::new(WorldConfig3::default()).unwrap();
+            // An arm of 6 blocks along the axis, whose end is that deep.
+            let end = (Vec3::splat(8.0) * (Vec3::ONE - way) + way * (16.0 + cells)) * scale;
+            let at = turn * (end - way * 6.0);
+            let along = turn * Quat::from_rotation_arc(Vec3::X, way);
+            let pose = Pose::from_parts(at, along);
+            let body = RigidBodyBuilder::dynamic().pose(pose);
+            let body = world.raw_mut().insert_body(body);
+            let mut schema = Schema::new();
+            let block = schema.channel("block", StorageKind::Paletted, 0u16);
+            let mut volume = Volume::<Cube16>::new(schema);
+            for x in 0..6 {
+                volume.set(block, IVec3::new(x, 0, 0), 1);
+            }
+            let mut arm = VoxelGrid::<u32>::on_body(Vec3::ONE, body, Pose::IDENTITY);
+            tell(&mut arm, &volume, block, IVec3::ZERO);
+            arm.build(world.raw_mut(), |_| false, ColliderBuilder::new);
+            let raw = world.raw();
+            let around = raw.colliders[raw.bodies[body].colliders()[0]].compute_aabb();
+            let mover = Mover {
+                body: Some(body),
+                min: around.mins,
+                max: around.maxs,
+                ..mover(at)
+            };
+            let place = Pose::from_parts(Vec3::ZERO, turn);
+            let mut ground = Ground::in_world(scale, place, IVec3::ZERO);
+            let mut found = Followed::default();
+            let missing = |c: IVec3| missing && c[axis] >= 1;
+            ground.follow(raw, &[mover], 0..3, missing, &mut found);
+            found.held.contains(&7)
+        };
+        for (cells, is_held) in [
+            (-0.5, false),
+            (0.0, false),
+            (0.75, false),
+            (1.0, false),
+            (1.25, true),
+            (1.75, true),
+        ] {
+            assert_eq!(held(cells, true), is_held, "{turn} {scale} {axis} {cells}");
+            assert!(!held(cells, false));
+        }
+    }
+}
+
 /// Flat ground of 4 x 4 chunks, with a slab half as high on some cells.
 /// `friction` is for each cell from above.
 fn slippery(

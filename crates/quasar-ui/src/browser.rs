@@ -691,14 +691,14 @@ impl<Id: Clone + Ord> Browser<Id> {
             match event {
                 UiEvent::TextChanged { text, .. } => self.set_search(text.clone()),
                 UiEvent::Submitted { .. } => {
-                    // Enter takes what is selected, or the best one.
+                    // Enter takes what is selected, or the best one that is on.
                     self.update();
                     let rows = self.list.rows();
                     let here = self
                         .list
                         .selection()
                         .main()
-                        .filter(|row| rows.contains(row));
+                        .filter(|row| rows.contains(row) && self.list.is_enabled(row));
                     let mut best = rows.iter();
                     let best =
                         best.find(|row| of_record(row).is_some() && self.list.is_enabled(row));

@@ -346,8 +346,18 @@ fn is_in(
     [first, last]: [IVec3; 2],
     missing: impl Fn(IVec3) -> bool,
 ) -> bool {
-    let half = scale * (EDGE as f32 / 2.0);
-    let chunk = Cuboid::new(half);
+    // The part of a chunk that is more than a cell deep. Where the next one is
+    // missing too, it goes on.
+    let core = |at: IVec3| {
+        let side = |way: i32| {
+            let way = [IVec3::X, IVec3::Y, IVec3::Z].map(|axis| missing(at + axis * way));
+            Vec3::from(way.map(|goes_on| if goes_on { 0.0 } else { 1.0 + 1e-3 }))
+        };
+        let corner = (at * EDGE - base).as_vec3();
+        let (from, to) = (corner + side(-1), corner + EDGE as f32 - side(1));
+        let middle = Pose::from_translation((from + to) / 2.0 * scale);
+        (middle.inverse(), Cuboid::new((to - from) / 2.0 * scale))
+    };
     let own = body.colliders().iter();
     own.filter_map(|h| world.colliders.get(*h)).any(|collider| {
         let from = place.inverse() * *collider.position();
@@ -357,20 +367,16 @@ fn is_in(
             split(cell).0.clamp(first - 1, last + 1)
         });
         let chunks = chunks_in(lo.max(first), hi.min(last)).map(IVec3::from);
-        let gone: Vec<IVec3> = chunks.filter(|at| missing(*at)).collect();
+        let gone = chunks.filter(|at| missing(*at)).map(core);
+        let gone: Vec<(Pose, Cuboid)> = gone.collect();
         if gone.is_empty() {
             return false;
         }
         pieces_of(collider).iter().any(|piece| {
-            // Less than a cell doesn't count, as in `claim`.
-            let core = (piece.half - scale.min_element()).max(Vec3::splat(1e-3));
-            let core = Cuboid::new(core);
             let pose = from * piece.pose();
-            gone.iter().any(|at| {
-                let middle = (*at * EDGE - base).as_vec3() * scale + half;
-                let way = Pose::from_translation(middle).inverse() * pose;
-                intersection_test_cuboid_cuboid(&way, &chunk, &core)
-            })
+            let piece = Cuboid::new(piece.half);
+            let mut gone = gone.iter();
+            gone.any(|(to, core)| intersection_test_cuboid_cuboid(&(*to * pose), core, &piece))
         })
     })
 }
@@ -1074,6 +1080,8 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         let moved = std::mem::take(&mut self.moved);
         let inside = self.inside();
         let frame = (self.place, self.base, self.scale);
+        // Above and below the world there is nothing to wait for.
+        let missing = |at: IVec3| layers.contains(&at.y) && missing(at);
         let is_stuck = |mover: &Mover<K>, claim: &Claim| {
             let [first, last] = claim.inside;
             let mut all = chunks_in(first, last).map(IVec3::from);
@@ -1087,7 +1095,7 @@ impl<K: Copy + Ord> VoxelGrid<K> {
             let center = frame.1 + inside.transform_point3(mover.center).floor().as_ivec3();
             let center = split(center).0;
             let is_near = center.cmpge(first).all() && center.cmple(last).all();
-            is_near && missing(center) || is_in(world, body, frame, claim.inside, &missing)
+            is_near && missing(center) || is_in(world, body, frame, claim.inside, missing)
         };
         for mover in movers {
             let old = self.claims.get_mut(&mover.id);
