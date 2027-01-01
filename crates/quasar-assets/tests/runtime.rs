@@ -196,7 +196,10 @@ fn a_new_mount_hides_cached_files_it_does_not_provide() {
         AssetErrorKind::NotFound
     );
     assert_eq!(
-        server.load::<BytesLoader>("packs/hero.txt").unwrap_err().kind(),
+        server
+            .load::<BytesLoader>("packs/hero.txt")
+            .unwrap_err()
+            .kind(),
         AssetErrorKind::NotFound
     );
     assert!(
@@ -206,7 +209,10 @@ fn a_new_mount_hides_cached_files_it_does_not_provide() {
     assert_eq!(old.as_slice(), b"hero", "old handles remain valid");
     let hidden_child = server.load::<FixtureLoader>("child.txt").unwrap();
     assert_ne!(child.id(), hidden_child.id());
-    assert_eq!(root.id(), server.load::<BytesLoader>("root.txt").unwrap().id());
+    assert_eq!(
+        root.id(),
+        server.load::<BytesLoader>("root.txt").unwrap().id()
+    );
 
     // Removing the mount restores the old source and drops the child again.
     assert!(server.unmount("packs"));
@@ -219,7 +225,10 @@ fn a_new_mount_hides_cached_files_it_does_not_provide() {
         server.load::<FixtureLoader>("child.txt").unwrap().id(),
         hidden_child.id()
     );
-    assert_eq!(root.id(), server.load::<BytesLoader>("root.txt").unwrap().id());
+    assert_eq!(
+        root.id(),
+        server.load::<BytesLoader>("root.txt").unwrap().id()
+    );
 }
 
 #[cfg(feature = "diagnostics")]
@@ -330,6 +339,66 @@ fn dependencies_drive_order_eviction_and_cycles() {
         self_cycle.load_order("a.txt"),
         Err(error) if error.kind() == AssetErrorKind::Dependency
     ));
+}
+
+/// Puts a word in front of the text of a file.
+struct WordLoader(&'static str);
+impl AssetLoader for WordLoader {
+    type Asset = Fixture;
+    fn load(&self, context: &LoadContext<'_>) -> Result<Self::Asset, quasar_assets::AssetError> {
+        let text = String::from_utf8_lossy(context.bytes());
+        Ok(Fixture {
+            text: format!("{} {text}", self.0),
+            dependencies: Vec::new(),
+            version: 1,
+        })
+    }
+}
+
+#[test]
+fn a_replaced_loader_loads_anew_what_the_old_one_had_loaded() {
+    for (slot, other) in [("", "kept"), ("named", "")] {
+        let mut source = MemorySource::new("files");
+        for path in ["hero", "child", "grandchild", "root"] {
+            source.insert(path, path.as_bytes().to_vec()).unwrap();
+        }
+        let mut server = AssetServer::new();
+        server.mount("", Arc::new(source)).unwrap();
+        server
+            .register_named(slot, WordLoader("old"))
+            .register_named(other, WordLoader("other"))
+            .register_named("child", loader(&["hero"]))
+            .register_named("grandchild", loader(&["child"]))
+            .register(BytesLoader);
+        let hero = server.load_named::<WordLoader>(slot, "hero").unwrap();
+        let kept = server.load_named::<WordLoader>(other, "hero").unwrap();
+        let bytes = server.load::<BytesLoader>("hero").unwrap();
+        let root = server.load::<BytesLoader>("root").unwrap();
+        let below = ["child", "grandchild"]
+            .map(|name| server.load_named::<FixtureLoader>(name, name).unwrap());
+        assert_eq!(server.revision(), 0);
+
+        // The same Rust type, name and schema version, and another setting.
+        server.register_named(slot, WordLoader("new"));
+        assert_eq!(server.revision(), 1);
+        let now = server.load_named::<WordLoader>(slot, "hero").unwrap();
+        assert_eq!((&*hero.text, &*now.text), ("old hero", "new hero"));
+        assert_ne!(hero.id(), now.id());
+        for (name, old) in ["child", "grandchild"].into_iter().zip(below) {
+            let now = server.load_named::<FixtureLoader>(name, name).unwrap();
+            assert_ne!(old.id(), now.id(), "{name}");
+        }
+        // What others made of the same file stays, and so does the rest.
+        let again = server.load_named::<WordLoader>(other, "hero").unwrap();
+        assert_eq!(kept.id(), again.id());
+        assert_eq!(bytes.id(), server.load::<BytesLoader>("hero").unwrap().id());
+        assert_eq!(root.id(), server.load::<BytesLoader>("root").unwrap().id());
+
+        // A new name replaces nothing, nor does a loader that loaded nothing.
+        server.register_named("unused", WordLoader("a"));
+        server.register_named("unused", WordLoader("b"));
+        assert_eq!(server.revision(), 1);
+    }
 }
 
 #[test]

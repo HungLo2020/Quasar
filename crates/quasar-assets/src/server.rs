@@ -240,7 +240,8 @@ impl AssetServer {
         self.budget
     }
     /// Cache revision. Incremented when cached assets are dropped: by
-    /// invalidation, unload, clear, and a changed or removed mount.
+    /// invalidation, unload, clear, a replaced loader, and a changed or removed
+    /// mount.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -249,7 +250,9 @@ impl AssetServer {
         self.revision
     }
     /// Registers the loader used by [`Self::load`]. A second registration
-    /// for the same Rust type replaces the previous instance. Register other
+    /// for the same Rust type replaces the previous instance, and drops what
+    /// that one loaded from the cache, with the assets that depend on it. So
+    /// register a loader once, not before every load. Register other
     /// configurations of the same loader type with [`Self::register_named`].
     pub fn register<L: AssetLoader>(&mut self, loader: L) -> &mut Self {
         self.register_named("", loader)
@@ -257,11 +260,36 @@ impl AssetServer {
     /// Registers a named configuration of a loader type, used by
     /// [`Self::load_named`]. Several configurations of one type coexist, for
     /// example a static and an animated [`crate::GltfLoader`]; each caches
-    /// its own decoded values. The empty name is the [`Self::register`] slot.
+    /// its own decoded values, and keeps them when another one is replaced.
+    /// The empty name is the [`Self::register`] slot.
     pub fn register_named<L: AssetLoader>(&mut self, name: &'static str, loader: L) -> &mut Self {
-        self.loaders
-            .insert((TypeId::of::<L>(), name), Arc::new(loader));
+        let slot = (TypeId::of::<L>(), name);
+        if self.loaders.insert(slot, Arc::new(loader)).is_some() {
+            self.drop_loaded_by(slot);
+        }
         self
+    }
+    /// Drops what the loader in `slot` has loaded and all that depends on it,
+    /// but not what other loaders made of the same files.
+    fn drop_loaded_by(&mut self, slot: (TypeId, &'static str)) {
+        let of_slot = |key: &&AssetKey| (key.type_id, key.variant) == slot;
+        let mut dropped: HashSet<AssetKey> = self.cache.keys().filter(of_slot).cloned().collect();
+        let mut next: Vec<AssetPath> = dropped.iter().map(|key| key.path.clone()).collect();
+        let Some(first) = next.iter().min().cloned() else {
+            return;
+        };
+        while let Some(path) = next.pop() {
+            for (key, entry) in &self.cache {
+                if key.path != path
+                    && entry.dependencies.contains(&path)
+                    && dropped.insert(key.clone())
+                {
+                    next.push(key.path.clone());
+                }
+            }
+        }
+        let revision = self.supersede(|key| dropped.contains(key));
+        self.report_dropped(Some(&first), dropped.len(), revision);
     }
     /// Mounts a source at a prefix. An empty prefix is the root mount. Longer
     /// prefixes win; duplicate prefixes are rejected. Mount a
@@ -601,17 +629,6 @@ impl AssetServer {
             variant,
         };
         self.clock = self.clock.wrapping_add(1);
-        if self
-            .cache
-            .get(&key)
-            .is_some_and(|entry| entry.schema_version != loader.schema_version())
-        {
-            // A loader of the same Rust type was re-registered with a different
-            // schema. Do not serve the old value.
-            if let Some(old) = self.cache.remove(&key) {
-                old.superseded.store(self.revision, Ordering::Release);
-            }
-        }
         if let Some(entry) = self.cache.get_mut(&key) {
             entry.last_used = self.clock;
             let value = entry.value.clone().downcast::<L::Asset>().map_err(|_| {
@@ -764,7 +781,6 @@ impl AssetServer {
     fn drop_cached(&mut self, mut affected: Vec<AssetPath>, cascade: bool) -> InvalidationReport {
         affected.sort();
         affected.dedup();
-        #[cfg(feature = "diagnostics")]
         let first = affected.first().cloned();
         if cascade {
             loop {
@@ -789,7 +805,14 @@ impl AssetServer {
         affected.sort();
         affected.dedup();
         let revision = self.supersede(|key| affected.contains(&key.path));
-        #[cfg(feature = "diagnostics")]
+        self.report_dropped(first.as_ref(), affected.len(), revision);
+        InvalidationReport {
+            paths: affected,
+            revision,
+        }
+    }
+    #[cfg(feature = "diagnostics")]
+    fn report_dropped(&self, first: Option<&AssetPath>, affected: usize, revision: u64) {
         if let Some(diagnostics) = &self.diagnostics
             && diagnostics.is_enabled(Level::Info)
         {
@@ -798,17 +821,15 @@ impl AssetServer {
                 "quasar.assets",
                 "invalidated",
                 [
-                    Field::new("path", first.as_deref().unwrap_or("")),
-                    Field::new("affected", affected.len()),
+                    Field::new("path", first.map_or("", |path| path.as_str())),
+                    Field::new("affected", affected),
                     Field::new("revision", revision),
                 ],
             );
         }
-        InvalidationReport {
-            paths: affected,
-            revision,
-        }
     }
+    #[cfg(not(feature = "diagnostics"))]
+    fn report_dropped(&self, _first: Option<&AssetPath>, _affected: usize, _revision: u64) {}
     /// Drops all cache entries. Existing handles remain valid because they own
     /// their values; the cache simply reloads later.
     pub fn clear_cache(&mut self) {

@@ -165,6 +165,9 @@ fn load_dialogue() -> Result<(), AssetError> {
 - `LoadContext::copies` and `AssetServer::read_all` return every layer's copy of a file,
   for files that packs add to instead of replacing, such as translations.
 - `register_named` and `load_named` keep several configurations of one loader apart.
+- To change a loader's settings, register it again. What it had loaded is dropped from the
+  cache, with everything that depends on it, and the next `load` uses the new settings.
+  Register a loader once otherwise, not before every load.
 - `remount(prefix, source)` swaps a stack of packs. It drops only the cached assets that
   now come from other files, and returns their paths so that you can load them again.
   Change a clone of the old stack (`server.layers(prefix)`): sources count as unchanged if
