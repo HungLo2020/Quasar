@@ -248,8 +248,14 @@ let ramp = Joint {
 ```
 
 For a slider the line is the one it moves along. For other joints it is the
-point where they are tied. Without components, call
-`PhysicsWorld::collide_beyond`.
+point where they are tied.
+
+Parts that fit a gap exactly jam too, such as a piston 3 wide in a shaft 3 wide.
+Set `collide_slack` to how deep the two sides may get into each other before they
+push each other apart; 0.1 is enough for most. A wall still stops the part, only
+that much later.
+
+Without components, call `PhysicsWorld::collide_beyond` and `collide_slack`.
 
 ## Common problems
 

@@ -13,7 +13,7 @@ use rapier3d::parry::query::details::{NormalConstraints, ShapeCastOptions};
 use rapier3d::parry::query::{
     ClosestPoints, Contact, ContactManifold, ContactManifoldsWorkspace, DefaultQueryDispatcher,
     NonlinearRigidMotion, PersistentQueryDispatcher, QueryDispatcher, ShapeCastHit, ShapeDistance,
-    ShapeIntersection, TypedWorkspaceData, Unsupported, WorkspaceData,
+    ShapeIntersection, TrackedContact, TypedWorkspaceData, Unsupported, WorkspaceData,
 };
 use rapier3d::parry::shape::{Cuboid, Shape};
 use std::collections::HashMap;
@@ -45,6 +45,10 @@ type Manifold = ContactManifold<ContactManifoldData, ContactData>;
 const NONE: u8 = 1 << 6;
 /// All sides are covered.
 const INSIDE: u8 = NONE - 1;
+/// Nothing that only rests on something is as deep in it.
+const DEEP: f32 = 0.01;
+/// How far beside a point to look for what it is on, as a part of a block.
+const ASIDE: f32 = 0.01;
 /// A point may be this far outside a block that it counts for.
 const SLACK: f32 = 0.01;
 
@@ -140,6 +144,22 @@ impl Edges {
             boxes.push(Aabb::new(from, to));
         }
         boxes.into()
+    }
+
+    /// Whether there is nothing where the surface goes on from a point of it
+    /// towards another one. The blocks beside the corner of a shaft are joined
+    /// to one that covers the shaft, which something as wide as it would
+    /// catch on.
+    fn is_hole(&self, point: Vec3, to: Vec3, inside: Vec3) -> bool {
+        let way = (to - point).normalize_or_zero();
+        if way == Vec3::ZERO {
+            return false;
+        }
+        let near = self.scale.min_element() * ASIDE;
+        let at = ((point + (way * 2.0 + inside) * near) / self.scale).floor();
+        let at = at.as_ivec3();
+        // What is next to the chunk isn't known.
+        within(at, [IVec3::ZERO, IVec3::splat(EDGE - 1)]) && self.sides(at) == NONE
     }
 
     fn sides(&self, at: IVec3) -> u8 {
@@ -354,8 +374,17 @@ fn touch(pose: &Pose, prediction: f32, memory: &mut Memory, manifolds: &mut Vec<
         let normal = manifold.local_n1;
         let deep = (one.scale / 2.0).dot(normal.abs())
             + (two.scale / 2.0).dot((turn.transpose() * normal).abs());
+        let inside = turn.transpose() * normal;
+        let count = manifold.points.len().max(1) as f32;
+        let sum =
+            |sum: [Vec3; 2], p: &TrackedContact<_>| [sum[0] + p.local_p1, sum[1] + p.local_p2];
+        let [center1, center2] = manifold.points.iter().fold([Vec3::ZERO; 2], sum);
+        let (center1, center2) = (center1 / count + middle1, center2 / count + middle2);
         manifold.points.retain(|point| {
             let (on1, on2) = (point.local_p1 + middle1, point.local_p2 + middle2);
+            if one.is_hole(on1, center1, -normal) || two.is_hole(on2, center2, inside) {
+                return false;
+            }
             pairs.iter().any(|(_, at1, at2)| {
                 let (block1, block2) = (one.middle(*at1), two.middle(*at2));
                 // It may be shorter to go out the other way, where the box
@@ -392,6 +421,13 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for Dispatcher 
         manifolds: &mut Vec<Manifold>,
         workspace: &mut Option<ContactManifoldsWorkspace>,
     ) -> Result<(), Unsupported> {
+        // Parry keeps the way out for as long as nothing moves aside. Deep in
+        // each other there may be a shorter one by now.
+        for manifold in manifolds.iter_mut() {
+            if manifold.points.iter().any(|point| point.dist < -DEEP) {
+                manifold.mark_shapes_deformed();
+            }
+        }
         let own = workspace.as_ref().is_some_and(|w| w.0.is::<Memory>());
         if !own && g1.as_voxels().is_some() && g2.as_voxels().is_some() {
             let known = KNOWN.read().unwrap_or_else(PoisonError::into_inner);

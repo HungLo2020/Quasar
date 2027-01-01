@@ -299,7 +299,7 @@ impl Simulation {
                     parent,
                     ..entry
                 };
-                to.world.collide_beyond(handle, entry.joint.collide_beyond);
+                set_contacts(&mut to.world, handle, &entry.joint);
                 to.joints.insert(e, entry);
             }
         }
