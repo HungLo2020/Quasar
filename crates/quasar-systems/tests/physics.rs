@@ -1,6 +1,6 @@
 //! The physics components in a running game, in 2D and 3D.
 use quasar_components::render::{Mesh, Shape, Sprite};
-use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
+use quasar_components::{AssetRoot, ComponentsPlugin, Floats, InLiquid, Transform};
 use quasar_math::{Quat, Vec3};
 use quasar_runtime::prelude::*;
 use quasar_systems::physics::*;
@@ -184,6 +184,92 @@ fn what_held_a_body_still_can_change() {
         app.world_mut().resource_mut::<PhysicsSettings>().gravity = Vec3::ZERO;
         ticks(&mut app, 20);
         assert!(place(&app, other).y > 1.0, "{d}");
+    });
+}
+
+#[test]
+fn sleeping_bodies_feel_another_gravity() {
+    both(|mut app, d| {
+        let gravity = |app: &mut App, to: Vec3| {
+            app.world_mut().resource_mut::<PhysicsSettings>().gravity = to;
+        };
+        gravity(&mut app, Vec3::ZERO);
+        let mut spawn = |body: Body, x: f32| {
+            let thing = (body, Collider::sphere(0.5), at(x, 5.0, 0.0));
+            app.world_mut().spawn(thing).id()
+        };
+        let ball = spawn(Body::default(), 0.0);
+        let balloon = Body {
+            gravity: 0.0,
+            ..Body::default()
+        };
+        let balloon = spawn(balloon, 5.0);
+        ticks(&mut app, 60);
+        assert!(sleeps(&app, ball) && sleeps(&app, balloon), "{d}");
+        floor(&mut app);
+        gravity(&mut app, v(0.0, -9.81, 0.0));
+        ticks(&mut app, 100);
+        near(place(&app, ball).y, 0.5, 0.01, d);
+        assert!(sleeps(&app, ball), "{d}: gravity that stays wakes nothing");
+        assert!(sleeps(&app, balloon), "{d}");
+        gravity(&mut app, v(0.0, 9.81, 0.0));
+        ticks(&mut app, 10);
+        assert!(place(&app, ball).y > 1.0, "{d}: {}", place(&app, ball));
+        near(place(&app, balloon).y, 5.0, 1e-4, d);
+    });
+}
+
+#[test]
+fn sleeping_bodies_feel_changes_of_the_liquid() {
+    both(|mut app, d| {
+        let water = InLiquid {
+            liquid: "water".into(),
+            depth: 1.0,
+            density: 1.0,
+            drag: 2.0,
+            ..InLiquid::default()
+        };
+        let float = |app: &mut App| {
+            let body = Body {
+                mass: 2.0,
+                ..Body::default()
+            };
+            let thing = (body, Collider::cuboid(1.0, 1.0, 1.0), at(0.0, 5.0, 0.0));
+            let wet = (Floats::new(1.0), water.clone());
+            let e = app.world_mut().spawn((thing, wet)).id();
+            ticks(app, 100);
+            assert!(sleeps(app, e), "{d}: still water lets it sleep");
+            (e, place(app, e))
+        };
+        let change = |app: &mut App, to: InLiquid| {
+            let (e, from) = float(app);
+            *app.world_mut().get_mut::<InLiquid>(e).unwrap() = to;
+            ticks(app, 20);
+            let turned = get::<Transform>(app, e).rotation;
+            let moved = place(app, e) - from;
+            app.world_mut().despawn(e);
+            (moved, turned)
+        };
+        let gone = change(&mut app, InLiquid::default()).0;
+        assert!(gone.y < -3.0, "{d}: {gone}");
+        let flows = InLiquid {
+            flow: v(2.0, 0.0, 0.0),
+            ..water.clone()
+        };
+        let carried = change(&mut app, flows).0;
+        assert!(carried.x > 0.8, "{d}: {carried}");
+        let tips = InLiquid {
+            lever: v(0.2, 0.0, 0.0),
+            ..water.clone()
+        };
+        let (moved, turned) = change(&mut app, tips);
+        assert!(moved.length() < 0.1, "{d}: {moved}");
+        assert!(turned.angle_between(Quat::IDENTITY) > 0.3, "{d}: {turned}");
+        // It can't float any more.
+        let (e, from) = float(&mut app);
+        app.world_mut().entity_mut(e).remove::<Floats>();
+        ticks(&mut app, 20);
+        assert!(place(&app, e).y < from.y - 3.0, "{d}");
     });
 }
 

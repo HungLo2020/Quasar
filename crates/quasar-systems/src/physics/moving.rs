@@ -69,50 +69,47 @@ impl Simulation {
                 let pushed = force != Force::default()
                     && force.push.is_finite()
                     && force.turn.is_finite();
-                let soaked = in_liquid(world, *e);
-                let (lift, drag) = (soaked.lift, soaked.drag);
-                if entry.forced {
+                if entry.steady.is_some() {
                     body.reset_forces(false);
                     body.reset_torques(false);
                 }
-                if pushed {
-                    let mass = body.mass();
-                    let push = if mass > 0.0 { force.push / mass } else { Vec3::ZERO };
-                    let inertia = body.mass_properties().effective_world_inv_inertia;
-                    let now = Steady {
-                        push: push + gravity * body.gravity_scale(),
-                        turn: turning_degrees(inertia * torque(force.turn)).map(f32::to_radians),
-                        velocity,
-                    };
-                    // What a steady push holds still may fall asleep.
-                    let wake = entry.steady.is_none_or(|before| !before.is_like(&now));
-                    if wake {
-                        entry.steady = Some(now);
+                let soaked = in_liquid(world, *e);
+                let (lift, drag) = (soaked.lift, soaked.drag);
+                let is_wet = lift > 0.0 || drag > 0.0;
+                if !pushed && !is_wet {
+                    if entry.steady.take().is_some() {
+                        body.wake_up(true);
                     }
-                    body.add_force(vector(force.push), wake);
-                    body.add_torque(torque(force.turn), wake);
-                } else if entry.steady.take().is_some() {
+                    continue;
+                }
+                let force = if pushed { force } else { Force::default() };
+                let mass = body.mass();
+                // Slowed down, but never the other way.
+                let drag = drag.min(0.5 / dt.max(1e-6));
+                let falls = gravity * body.gravity_scale();
+                let lifts_by = falls * -lift;
+                let push = force.push + lifts_by * mass;
+                let turn = force.turn + soaked.lever.cross(lifts_by * mass);
+
+                let flow = if is_wet { soaked.flow * drag } else { Vec3::ZERO };
+                let inertia = body.mass_properties().effective_world_inv_inertia;
+                let now = Steady {
+                    push: falls + flow + if mass > 0.0 { push / mass } else { Vec3::ZERO },
+                    turn: turning_degrees(inertia * torque(turn)).map(f32::to_radians),
+                    velocity: (pushed || flow != Vec3::ZERO).then_some(velocity),
+                };
+                // What is held still may fall asleep.
+                if entry.steady.is_none_or(|before| !before.is_like(&now)) {
+                    entry.steady = Some(now);
                     body.wake_up(true);
                 }
-                if lift > 0.0 || drag > 0.0 {
-                    let mass = body.mass();
-                    // Slowed down, but never the other way.
-                    let drag = drag.min(0.5 / dt.max(1e-6));
-                    let pull = gravity * body.gravity_scale() * mass;
-                    let slow = (vec3(body.linvel()) - soaked.flow) * (mass * drag);
-                    // What floats still may fall asleep.
-                    let wake = (lift - entry.lift).abs() > 1e-3;
-                    body.add_force(vector(-pull * lift - slow), wake);
-                    if soaked.lever != Vec3::ZERO {
-                        body.add_torque(torque(soaked.lever.cross(-pull * lift)), wake);
-                    }
+                let slow = (vec3(body.linvel()) - soaked.flow) * (mass * drag);
+                body.add_force(vector(push - slow), false);
+                body.add_torque(torque(turn), false);
+                if drag > 0.0 {
                     let spin = body.angvel() * -drag * dt;
-                    body.set_angvel(body.angvel() + spin, wake);
+                    body.set_angvel(body.angvel() + spin, false);
                 }
-                if (lift - entry.lift).abs() > 1e-3 || lift == 0.0 {
-                    entry.lift = lift;
-                }
-                entry.forced = pushed || lift > 0.0 || drag > 0.0;
                 continue;
             }
             let (_, turn, at) = world

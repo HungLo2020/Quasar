@@ -44,25 +44,24 @@ struct BodyEntry {
     kind: BodyKind,
     character: bool,
     asleep: bool,
-    forced: bool,
-    /// What its [`Force`] did when that last woke it. `None` without one.
+    /// What a [`Force`] or a liquid did when that last woke it. `None`
+    /// without any.
     steady: Option<Steady>,
-    /// How much a liquid lifted it when that last woke it.
-    lift: f32,
     /// The weight it was given when it was last weighed.
     mass: f32,
 }
 
-/// What keeps a body with a [`Force`] as it is: as long as none of it
-/// changes, the body may fall asleep.
+/// What keeps a body with a [`Force`] or in a liquid as it is: as long as
+/// none of it changes, the body may fall asleep.
 #[derive(Clone, Copy)]
 struct Steady {
-    /// The acceleration by the push and the gravity together, and by the turn
-    /// in radians.
+    /// How pushes, lift, flow and gravity together speed it up when it is
+    /// still, and how it is turned, in radians.
     push: Vec3,
     turn: Vec3,
-    /// How fast it was. One that gets faster, however slowly, must not stop.
-    velocity: Velocity,
+    /// How fast it was, if something drives it. One that gets faster, however
+    /// slowly, must not stop.
+    velocity: Option<Velocity>,
 }
 
 impl Steady {
@@ -71,8 +70,13 @@ impl Steady {
     fn is_like(&self, other: &Self) -> bool {
         self.push.abs_diff_eq(other.push, 0.01)
             && self.turn.abs_diff_eq(other.turn, 0.01)
-            && self.velocity.linear.abs_diff_eq(other.velocity.linear, 0.0005)
-            && self.velocity.angular.abs_diff_eq(other.velocity.angular, 0.05)
+            && match (self.velocity, other.velocity) {
+                (Some(a), Some(b)) => {
+                    a.linear.abs_diff_eq(b.linear, 0.0005)
+                        && a.angular.abs_diff_eq(b.angular, 0.05)
+                }
+                (a, b) => a.is_none() && b.is_none(),
+            }
     }
 }
 

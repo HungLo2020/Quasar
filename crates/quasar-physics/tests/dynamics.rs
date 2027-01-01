@@ -88,6 +88,26 @@ fn zero_gravity_keeps_a_body_at_rest() {
 }
 
 #[test]
+fn another_gravity_wakes_what_it_acts_on() {
+    let mut world = Physics2::new(World2::new([0.0, 0.0], StepConfig::default()).unwrap()).unwrap();
+    let mut ball = |scale: f32, x: f32| {
+        let body = Body2Builder::dynamic().translation(Vector2::new(x, 0.0));
+        let ball = Collider2Builder::ball(0.5);
+        world.insert(body.gravity_scale(scale), ball).0
+    };
+    let (ball, balloon) = (ball(1.0, 0.0), ball(0.0, 5.0));
+    let asleep = |world: &Physics2| [ball, balloon].map(|b| world.bodies[b].is_sleeping());
+    for _ in 0..120 {
+        world.step_fixed();
+    }
+    assert_eq!(asleep(&world), [true, true]);
+    world.set_gravity([0.0, 0.0]).unwrap();
+    assert_eq!(asleep(&world), [true, true], "the same");
+    world.set_gravity([0.0, -9.81]).unwrap();
+    assert_eq!(asleep(&world), [false, true]);
+}
+
+#[test]
 fn advance_is_bounded_and_reports_saturation() {
     let config = World2::new([0.0, -9.81], StepConfig::new(1.0 / 60.0, 0.25, 2).unwrap()).unwrap();
     let mut world = Physics2::new(config).unwrap();

@@ -309,8 +309,16 @@ impl PhysicsWorld {
         self.config
     }
 
+    /// Another gravity wakes what it acts on.
     pub fn set_gravity(&mut self, gravity: [f32; DIM]) -> Result<(), PhysicsError> {
+        let changed = gravity != self.config.gravity;
         WorldConfig::new(gravity, self.config.step).map(|config| {
+            if changed {
+                let all = self.inner.bodies.iter_mut().map(|(_, body)| body);
+                for body in all.filter(|b| b.is_sleeping() && b.gravity_scale() != 0.0) {
+                    body.wake_up(true);
+                }
+            }
             self.config = config;
             self.inner.gravity = vector(gravity);
         })
