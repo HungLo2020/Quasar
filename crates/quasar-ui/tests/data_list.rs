@@ -307,6 +307,40 @@ fn disabled_rows_do_nothing() {
 }
 
 #[test]
+fn a_selected_row_that_gets_disabled_is_not_opened() {
+    let mut page = Page::new(ListOptions::multiple(20.0), vec![1, 2, 3]);
+    page.click(25.0, Modifiers::NONE);
+    let open = |page: &mut Page| {
+        page.ui.focus(page.list.node());
+        page.news.clear();
+        page.key(|input| input.activate = true);
+        page.news.clone()
+    };
+    assert_eq!(open(&mut page), [ListEvent::Opened(2)]);
+    page.list.set_disabled([2]);
+    assert!(open(&mut page).is_empty());
+    page.list.set_rows(vec![3, 2, 1]);
+    assert!(open(&mut page).is_empty(), "sorted another way");
+    assert_eq!(page.selected(), [2]);
+    page.list.set_disabled([]);
+    assert_eq!(open(&mut page), [ListEvent::Opened(2)]);
+
+    // Only the keys are there.
+    page.key(|input| (input.down, input.modifiers) = (true, Modifiers::CONTROL));
+    page.list.set_disabled([1]);
+    assert!(open(&mut page).is_empty());
+
+    // It is disabled while the button is held.
+    page.list.set_disabled([]);
+    page.key(|input| input.select_all = true);
+    page.news.clear();
+    page.press(10.0, 25.0, Modifiers::NONE);
+    page.list.set_disabled([2]);
+    page.release(10.0, 25.0);
+    assert!(page.news.is_empty());
+}
+
+#[test]
 fn new_data_keeps_the_place_and_the_selection() {
     let mut page = Page::new(ListOptions::multiple(20.0), many());
     page.list.set_scroll(2010.0);

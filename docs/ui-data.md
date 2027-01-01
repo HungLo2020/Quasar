@@ -63,7 +63,8 @@ changes to a long list use `splice`. When a row's content changes, call `touch` 
 its id to have it filled again.
 
 Rows can have different heights with `set_row_heights`, and `set_disabled` makes some
-of them unselectable. With `ListOptions::with_drag` they can be dragged; the events say
+of them unusable: they can't be selected or opened, but one that was selected
+before stays so. With `ListOptions::with_drag` they can be dragged; the events say
 where they would land, and moving them in your data is up to you.
 
 ### Selection

@@ -405,12 +405,15 @@ impl<Id: Clone + Ord> DataList<Id> {
         }
     }
 
-    /// Rows that can't be selected or used.
+    /// Rows that can't be selected or used. One that is selected already stays
+    /// so, but can't be opened.
     pub fn set_disabled(&mut self, ids: impl IntoIterator<Item = Id>) {
         let ids: BTreeSet<Id> = ids.into_iter().collect();
         for built in &mut self.built {
             built.stale |= ids.contains(&built.id) != self.disabled.contains(&built.id);
         }
+        let holds = self.press.take();
+        self.press = holds.filter(|press| press.drags || !ids.contains(&press.id));
         self.disabled = ids;
     }
 
@@ -868,7 +871,8 @@ impl<Id: Clone + Ord> DataList<Id> {
                 })
             }
             RowKey::Open => {
-                let id = cursor.filter(|id| shown.row_of(id).is_some());
+                let can = |id: &Id| shown.row_of(id).is_some_and(|row| shown.selectable(row));
+                let id = cursor.filter(can);
                 news.extend(id.map(ListEvent::Opened));
                 false
             }
