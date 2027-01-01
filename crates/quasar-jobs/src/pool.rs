@@ -4,7 +4,7 @@ use quasar_diagnostics::{Diagnostics, Field};
 use crate::{
     JobContext, JobDependency, JobError, JobHandle, JobId, JobPriority, JobStatus,
     background::lower_this_thread,
-    ending,
+    ended, ending,
     progress::Control,
     state::{Inner, Job, State, Task, worker_loop},
 };
@@ -131,6 +131,7 @@ impl JobPool {
             #[cfg(feature = "diagnostics")]
             diagnostics,
         });
+        ended::leave(Vec::new());
         let mut workers = Vec::with_capacity(config.workers);
         for index in 0..config.workers {
             let worker_inner = Arc::clone(&inner);
@@ -395,5 +396,9 @@ impl Drop for JobPool {
         // on one of this pool's own workers. Signal cancellation safely and let
         // workers exit; explicit shutdown() remains the deterministic teardown.
         self.inner.begin_shutdown(true);
+        let workers = self.workers.get_mut();
+        ended::leave(std::mem::take(
+            workers.unwrap_or_else(std::sync::PoisonError::into_inner),
+        ));
     }
 }

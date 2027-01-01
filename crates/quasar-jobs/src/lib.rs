@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 mod background;
+mod ended;
 mod ending;
 mod error;
 mod handle;
