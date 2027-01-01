@@ -115,11 +115,16 @@ const FURTHEST: u32 = 64;
 const ARRIVALS: usize = 6;
 /// Changed chunks are saved this long after the first change.
 const SAVE_AFTER: Duration = Duration::from_secs(1);
+/// What could not be saved is tried again this often.
+const RETRY_EVERY: Duration = Duration::from_secs(2);
+
+/// Writes a folder of chunks.
+type Worker = Arc<StoreWorker<DirStore>>;
 
 /// Where changed chunks are kept.
 #[derive(Clone)]
 enum Store {
-    Folder(Arc<StoreWorker<DirStore>>),
+    Folder(Worker),
     Memory(Arc<Mutex<Kept>>),
 }
 
@@ -259,6 +264,11 @@ pub struct TileWorldState {
     /// Changed since they were last saved.
     unsaved: BTreeMap<(i32, i32), TileChunk>,
     since: Option<Instant>,
+    /// The worker of the world's folder, if it has one, and those of folders
+    /// it had before that are not saved yet.
+    folders: Vec<(String, Worker)>,
+    /// When something could not be saved.
+    failed_at: Option<Instant>,
     broken: BTreeSet<(i32, i32)>,
     problems: Vec<String>,
     stats: TileWorldStats,
@@ -282,6 +292,7 @@ impl TileWorldState {
         map: &Grid,
         generators: &TileGenerators,
         restored: Option<&RestoredChunks>,
+        mut folders: Vec<(String, Worker)>,
     ) -> Self {
         let mut problems = Vec::new();
         let end = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
@@ -294,12 +305,19 @@ impl TileWorldState {
             problems.push(format!("no generator is called {}", world.generator));
         }
         let blank = map.open(size);
-        let folder = (!world.saves.is_empty()).then(|| {
-            let store = DirStore::new(&world.saves).with_extension("json");
-            StoreWorker::named(store, "tile worlds")
-        });
+        // One worker for each folder, which also knows what isn't saved yet.
+        let known = folders.iter().find(|(path, _)| *path == world.saves);
+        let folder = match known {
+            Some((_, worker)) => Some(Ok(worker.clone())),
+            None => (!world.saves.is_empty()).then(|| {
+                let store = DirStore::new(&world.saves).with_extension("json");
+                let worker = Arc::new(StoreWorker::named(store, "tile worlds")?);
+                folders.push((world.saves.clone(), worker.clone()));
+                std::io::Result::Ok(worker)
+            }),
+        };
         let store = match folder {
-            Some(Ok(worker)) => Store::Folder(Arc::new(worker)),
+            Some(Ok(worker)) => Store::Folder(worker),
             other => {
                 if let Some(Err(e)) = other {
                     problems.push(format!("nothing will be saved: {e}"));
@@ -339,6 +357,8 @@ impl TileWorldState {
             jobs: BTreeMap::new(),
             unsaved: BTreeMap::new(),
             since: None,
+            folders,
+            failed_at: None,
             broken: BTreeSet::new(),
             problems,
             stats: TileWorldStats::default(),
@@ -413,12 +433,63 @@ impl TileWorldState {
         }
     }
 
-    /// Waits until everything that was changed is in its file.
+    /// Waits until everything that was changed is in its file, also what could
+    /// not be saved before. On an error the changes are kept: they are tried
+    /// again every few seconds, and by the next call.
+    ///
+    /// Call it before you remove the world or its entity, and keep them until
+    /// it works, or the player has agreed to lose the rest.
     pub fn flush(&mut self) -> Result<(), String> {
         self.save();
-        match &self.maker.store {
-            Store::Folder(worker) => worker.flush(),
-            Store::Memory(_) => Ok(()),
+        self.take_errors();
+        let results: Vec<_> = (self.folders.iter()).map(|(_, w)| w.flush()).collect();
+        self.take_errors();
+        results.into_iter().collect()
+    }
+
+    /// How many changed chunks could not be saved so far.
+    /// [`problems`](Self::problems) says why.
+    pub fn not_saved(&self) -> usize {
+        let failed = self.folders.iter().map(|(_, w)| w.failed_writes().len());
+        failed.sum()
+    }
+
+    /// Gives up the changes that could not be saved ([`not_saved`](Self::not_saved)).
+    /// Their files stay as they are, and so do the tiles that are loaded.
+    pub fn forget_not_saved(&mut self) {
+        for (_, worker) in &self.folders {
+            worker.forget_failed();
+        }
+    }
+
+    /// Tells what went wrong while saving.
+    fn take_errors(&mut self) {
+        let errors: Vec<_> = (self.folders.iter())
+            .flat_map(|(_, worker)| worker.take_errors())
+            .collect();
+        for (level, c, e) in errors {
+            self.problem(if level.is_empty() {
+                format!("the saved chunks may not be on the disk yet: {e}")
+            } else {
+                format!("chunk {:?} was not saved: {e}", (c.x, c.y))
+            });
+        }
+    }
+
+    /// Tries again what could not be saved, now and then.
+    fn retry(&mut self) {
+        self.take_errors();
+        // A folder from before is done once it is saved.
+        let now = &self.world.saves;
+        (self.folders)
+            .retain(|(path, w)| path == now || !w.is_idle() || !w.failed_writes().is_empty());
+        if self.not_saved() == 0 {
+            self.failed_at = None;
+        } else if self.failed_at.get_or_insert_with(Instant::now).elapsed() >= RETRY_EVERY {
+            self.failed_at = None;
+            for (_, worker) in &self.folders {
+                worker.retry_failed();
+            }
         }
     }
 
@@ -513,7 +584,11 @@ impl TileWorldState {
 impl Drop for TileWorldState {
     fn drop(&mut self) {
         self.save();
-        // The store writes what waits before it goes.
+        for (path, worker) in &self.folders {
+            if let Err(e) = worker.flush() {
+                eprintln!("tile worlds: not everything is saved in {path}: {e}");
+            }
+        }
     }
 }
 
@@ -576,7 +651,7 @@ pub(super) fn stream_tile_worlds(
         }
         let place = place_of(&places, entity);
         let Some(mut state) = state else {
-            let state = TileWorldState::new(world, &grid.grid, &generators, restored);
+            let state = TileWorldState::new(world, &grid.grid, &generators, restored, Vec::new());
             grid.grid = state.maker.blank.clone();
             commands.entity(entity).insert(state);
             // The first chunks come in the same tick.
@@ -599,8 +674,13 @@ pub(super) fn stream_tile_worlds(
                 gone.into_iter()
                     .map(|at| TileChunkUnloaded { map: entity, at }),
             );
-            let _ = state.flush();
-            *state = TileWorldState::new(world, &base, &generators, restored);
+            let flushed = state.flush();
+            // What could not be saved goes on being tried.
+            let folders = std::mem::take(&mut state.folders);
+            *state = TileWorldState::new(world, &base, &generators, restored, folders);
+            if let Err(e) = flushed {
+                state.problem(format!("not everything was saved: {e}"));
+            }
             grid.grid = state.maker.blank.clone();
         }
         let around_whom: Vec<_> = viewers
@@ -729,13 +809,7 @@ fn step(
     if state.since.is_some_and(|s| s.elapsed() >= SAVE_AFTER) {
         state.save();
     }
-    let errors = match &state.maker.store {
-        Store::Folder(worker) => worker.take_errors(),
-        Store::Memory(_) => Vec::new(),
-    };
-    for (_, c, e) in errors {
-        state.problem(format!("chunk {:?} was not saved: {e}", (c.x, c.y)));
-    }
+    state.retry();
     state.stats.loaded = grid.loaded().count();
     state.stats.loading = state.jobs.len();
 }

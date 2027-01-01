@@ -35,10 +35,13 @@
 //! * [`flush`](StoreWorker::flush) is a barrier for save points and
 //!   shutdown: it returns once every write queued before it is in the store
 //!   and the store has synced.
-//! * Failed writes are kept for the tick to read
-//!   ([`take_errors`](StoreWorker::take_errors)); failed loads come back in
-//!   their handle. A panic in the store or in a closure that builds bytes
-//!   is such a failure too, and the worker goes on.
+//! * A write that fails is not lost: the worker keeps the newest one of each
+//!   cell, answers loads with it, and tries it again at the next
+//!   [`flush`](StoreWorker::flush) or
+//!   [`retry_failed`](StoreWorker::retry_failed). The tick reads what went
+//!   wrong with [`take_errors`](StoreWorker::take_errors); failed loads come
+//!   back in their handle. A panic in the store or in a closure that builds
+//!   bytes is such a failure too, and the worker goes on.
 //!
 //! The worker is format-agnostic: a game that must read or write an
 //! existing save format implements [`CellStore`] for it and gets the same
@@ -47,7 +50,7 @@
 use crate::cell::Cell;
 use crate::store::{CellStore, StoreError};
 use std::any::Any;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard,
@@ -97,6 +100,15 @@ enum Write {
     Bytes(Arc<Vec<u8>>),
     Deferred(Arc<Deferred>),
     Delete,
+}
+
+impl Write {
+    /// Whether it may work another time after `error`. Not without bytes, or
+    /// for a level that no store can have.
+    fn can_retry(&self, error: &StoreError) -> bool {
+        let no_bytes = matches!(self, Self::Deferred(d) if matches!(d.bytes.get(), Some(Err(_))));
+        !no_bytes && !matches!(error, StoreError::BadLevelName(_))
+    }
 }
 
 /// A loaded cell ([`LoadHandle::wait_loaded`]): bytes from the store or a
@@ -314,9 +326,13 @@ struct State<S> {
     in_flight: usize,
     /// The write the worker is applying now, readable until it is done.
     flying: Option<(Key, Write)>,
+    /// The newest write of each cell, if it failed.
+    failed: BTreeMap<Key, Write>,
     sync_requested: u64,
     synced: u64,
     errors: Vec<(String, Cell, StoreError)>,
+    /// The cells those are about.
+    told: BTreeSet<Key>,
     stats: WorkerStats,
     shutdown: bool,
 }
@@ -377,9 +393,11 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
                 jobs: VecDeque::new(),
                 in_flight: 0,
                 flying: None,
+                failed: BTreeMap::new(),
                 sync_requested: 0,
                 synced: 0,
                 errors: Vec::new(),
+                told: BTreeSet::new(),
                 stats: WorkerStats::default(),
                 shutdown: false,
             }),
@@ -408,24 +426,7 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
 
     fn queue_write(&self, level: &str, cell: Cell, write: Write) {
         let mut state = self.lock();
-        let key = (level.to_owned(), cell);
-        let seq = state.next_seq;
-        state.next_seq += 1;
-        if state.options.coalesce {
-            if let Some(entry) = state.writes.get_mut(&key) {
-                // Keeps the first write's place in the queue.
-                entry.1 = write;
-                state.stats.coalesced += 1;
-            } else {
-                state.writes.insert(key.clone(), (seq, write));
-                state.queue.push_back(Op::Write(key, None, seq));
-                state.queued_writes += 1;
-            }
-        } else {
-            state.writes.insert(key.clone(), (seq, write.clone()));
-            state.queue.push_back(Op::Write(key, Some(write), seq));
-            state.queued_writes += 1;
-        }
+        state.queue_write((level.to_owned(), cell), write);
         drop(state);
         self.shared.work.notify_one();
     }
@@ -507,9 +508,9 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
         handle
     }
 
-    /// The newest write of `cell` still waiting or being written, without
-    /// queuing a load: `Some(Some(_))` is a waiting write, `Some(None)` a
-    /// waiting delete, `None` nothing waiting (the store has every write of
+    /// The newest write of `cell` still waiting, being written or failed,
+    /// without queuing a load: `Some(Some(_))` is such a write, `Some(None)`
+    /// such a delete, `None` nothing waiting (the store has every write of
     /// the cell queued so far).
     pub fn pending(&self, level: &str, cell: Cell) -> Option<Option<Loaded>> {
         let key = (level.to_owned(), cell);
@@ -549,11 +550,13 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
     }
 
     /// Waits until every write queued so far is in the store and the store
-    /// has synced ([`CellStore::sync`]). Returns the first error of a write
-    /// or sync since the last [`take_errors`](Self::take_errors), if any
-    /// (the errors stay listed).
+    /// has synced ([`CellStore::sync`]). Writes that failed before are tried
+    /// again first. Returns the first error of a write or sync since the last
+    /// [`take_errors`](Self::take_errors), if any (the errors stay listed),
+    /// so after reading those, `Ok` means that everything is saved.
     pub fn flush(&self) -> Result<(), String> {
         let mut state = self.lock();
+        state.retry_failed();
         state.sync_requested += 1;
         let target = state.sync_requested;
         self.shared.work.notify_one();
@@ -564,8 +567,31 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
             // Of a sync, which is about no cell.
             Some((level, _, error)) if level.is_empty() => Err(error.to_string()),
             Some((level, cell, error)) => Err(format!("{level} {cell}: {error}")),
-            None => Ok(()),
+            // Another thread took the error.
+            None => match state.failed.keys().next() {
+                Some((level, cell)) => Err(format!("{level} {cell}: could not be saved")),
+                None => Ok(()),
+            },
         }
+    }
+
+    /// The cells whose newest write or delete failed and is kept, in order.
+    /// A newer write of a cell takes the place of the failed one.
+    pub fn failed_writes(&self) -> Vec<(String, Cell)> {
+        self.lock().failed.keys().cloned().collect()
+    }
+
+    /// Queues the [`failed_writes`](Self::failed_writes) again, without
+    /// waiting for them. [`flush`](Self::flush) does it too.
+    pub fn retry_failed(&self) {
+        self.lock().retry_failed();
+        self.shared.work.notify_one();
+    }
+
+    /// Gives the [`failed_writes`](Self::failed_writes) up: the store keeps
+    /// what it has of those cells.
+    pub fn forget_failed(&self) {
+        self.lock().failed.clear();
     }
 
     /// Runs `f` on the store on the worker thread after every write queued
@@ -596,18 +622,32 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
         }
     }
 
-    /// Every stored cell of a level, in cell order, counting waiting writes
-    /// and deletes.
+    /// Every stored cell of a level, in cell order, counting waiting and
+    /// failed writes and deletes.
     pub fn cells(&self, level: &str) -> Result<Vec<Cell>, StoreError> {
         let owned = level.to_owned();
-        self.with_store(move |store| store.cells(&owned))
+        let mut cells = self.with_store(move |store| store.cells(&owned))?;
+        for ((_, cell), write) in (self.lock().failed.iter()).filter(|((l, _), _)| l == level) {
+            match (cells.binary_search(cell), write) {
+                (Ok(at), Write::Delete) => {
+                    cells.remove(at);
+                }
+                (Err(at), Write::Bytes(_) | Write::Deferred(_)) => cells.insert(at, *cell),
+                _ => {}
+            }
+        }
+        Ok(cells)
     }
 
-    /// Failed writes, deletes and syncs since the last call, oldest first.
-    /// A store-wide sync error uses an empty level and `Cell::default()`.
-    /// Draining these errors does not retry failed writes or retain their payloads.
+    /// Failed writes, deletes and syncs since the last call, oldest first,
+    /// and no more than one for each cell.
+    /// A sync error is about the whole store: its level is empty. Reading
+    /// the errors changes nothing about the
+    /// [`failed_writes`](Self::failed_writes).
     pub fn take_errors(&self) -> Vec<(String, Cell, StoreError)> {
-        std::mem::take(&mut self.lock().errors)
+        let mut state = self.lock();
+        state.told.clear();
+        std::mem::take(&mut state.errors)
     }
 
     /// Counters.
@@ -645,14 +685,42 @@ impl Write {
 }
 
 impl<S> State<S> {
-    /// The newest write of `key` waiting or being applied.
+    /// The newest write of `key` is this one.
+    fn queue_write(&mut self, key: Key, write: Write) {
+        self.failed.remove(&key);
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        if self.options.coalesce {
+            if let Some(entry) = self.writes.get_mut(&key) {
+                // Keeps the first write's place in the queue.
+                entry.1 = write;
+                self.stats.coalesced += 1;
+            } else {
+                self.writes.insert(key.clone(), (seq, write));
+                self.queue.push_back(Op::Write(key, None, seq));
+                self.queued_writes += 1;
+            }
+        } else {
+            self.writes.insert(key.clone(), (seq, write.clone()));
+            self.queue.push_back(Op::Write(key, Some(write), seq));
+            self.queued_writes += 1;
+        }
+    }
+
+    fn retry_failed(&mut self) {
+        for (key, write) in std::mem::take(&mut self.failed) {
+            self.queue_write(key, write);
+        }
+    }
+
+    /// The newest write of `key` waiting, being applied or failed.
     fn waiting(&self, key: &Key) -> Option<Write> {
         if let Some((_, write)) = self.writes.get(key) {
             return Some(write.clone());
         }
         match &self.flying {
             Some((flying, write)) if flying == key => Some(write.clone()),
-            _ => None,
+            _ => self.failed.get(key).cloned(),
         }
     }
 }
@@ -731,7 +799,12 @@ fn run<S: CellStore>(shared: &Shared<S>) {
             state.flying = None;
             state.stats.writes += 1;
             if let Err(error) = result {
-                state.errors.push((key.0, key.1, error));
+                if write.can_retry(&error) && !state.writes.contains_key(&key) {
+                    state.failed.insert(key.clone(), write);
+                }
+                if state.told.insert(key.clone()) {
+                    state.errors.push((key.0, key.1, error));
+                }
             }
             continue;
         }

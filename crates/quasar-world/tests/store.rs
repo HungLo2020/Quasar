@@ -381,6 +381,113 @@ fn store_worker_reports_sync_failure_and_retries_the_barrier() {
     assert!(worker.take_errors().is_empty());
 }
 
+/// A store in memory that can be full, and refuses one cell.
+#[derive(Default)]
+struct Full {
+    inner: MemoryStore,
+    full: bool,
+    writes: Vec<Vec<u8>>,
+}
+
+impl Full {
+    fn check(&self) -> Result<(), StoreError> {
+        if self.full {
+            return Err(std::io::Error::other("the disk is full").into());
+        }
+        Ok(())
+    }
+}
+
+impl CellStore for Full {
+    fn read(&self, level: &str, cell: Cell) -> Result<Option<Vec<u8>>, StoreError> {
+        self.inner.read(level, cell)
+    }
+    fn write(&mut self, level: &str, cell: Cell, bytes: &[u8]) -> Result<(), StoreError> {
+        self.check()?;
+        self.writes.push(bytes.to_vec());
+        self.inner.write(level, cell, bytes)
+    }
+    fn delete(&mut self, level: &str, cell: Cell) -> Result<bool, StoreError> {
+        self.check()?;
+        self.inner.delete(level, cell)
+    }
+    fn cells(&self, level: &str) -> Result<Vec<Cell>, StoreError> {
+        self.inner.cells(level)
+    }
+}
+
+#[test]
+fn failed_writes_are_kept_and_tried_again() {
+    for options in [WorkerOptions::default(), WorkerOptions::ORDERED] {
+        let worker = StoreWorker::with_options(Full::default(), "full", options).unwrap();
+        let [a, b, c] = [1, 2, 3].map(|x| Cell::column(x, 0));
+        worker.save("l", b, vec![0]);
+        worker.flush().unwrap();
+        worker.with_store(|store| store.full = true);
+        worker.save("l", a, vec![1]);
+        worker.save_value("l", c, 7u8, |v| vec![*v]);
+        worker.delete("l", b);
+        assert!(worker.flush().unwrap_err().contains("the disk is full"));
+        // Reading the errors doesn't make the next flush a success.
+        assert_eq!(worker.take_errors().len(), 3);
+        worker.flush().unwrap_err();
+        worker.take_errors();
+        let failed = [a, b, c].map(|cell| ("l".to_owned(), cell));
+        assert_eq!(worker.failed_writes(), failed);
+
+        // What was written is what is read.
+        let read = |cell| worker.load("l", cell).wait().unwrap();
+        assert_eq!((read(a).as_deref(), read(b)), (Some(&vec![1]), None));
+        let value = worker.read_now("l", c).unwrap().unwrap();
+        assert_eq!(value.value::<u8>().as_deref(), Some(&7));
+        assert_eq!(worker.cells("l").unwrap(), [a, c]);
+
+        // Only the newest one is tried again.
+        worker.save("l", a, vec![2]);
+        assert!(worker.flush().is_err());
+        worker.take_errors();
+        worker.save("l", a, vec![3]);
+        worker.with_store(|store| {
+            store.full = false;
+            store.writes.clear();
+        });
+        worker.flush().unwrap_err();
+        worker.take_errors();
+        worker.flush().unwrap();
+        assert!(worker.failed_writes().is_empty());
+        worker.read_with(|store| assert!(!store.writes.contains(&vec![1]), "{:?}", store.writes));
+        assert_eq!(read(a).as_deref(), Some(&vec![3]));
+        assert_eq!(worker.cells("l").unwrap(), [a, c]);
+
+        // They can be given up, and tried again without waiting.
+        worker.with_store(|store| store.full = true);
+        worker.save("l", a, vec![4]);
+        worker.save("l", b, vec![4]);
+        worker.flush().unwrap_err();
+        worker.forget_failed();
+        worker.take_errors();
+        worker.flush().unwrap();
+        assert_eq!(read(a).as_deref(), Some(&vec![3]));
+        worker.save("l", a, vec![5]);
+        worker.flush().unwrap_err();
+        worker.with_store(|store| store.full = false);
+        worker.retry_failed();
+        worker.with_store(|store| assert_eq!(store.writes.last(), Some(&vec![5])));
+    }
+}
+
+#[test]
+fn a_write_that_can_never_work_is_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let worker = StoreWorker::new(DirStore::new(dir.path())).unwrap();
+    worker.save("../escape", Cell::default(), vec![1]);
+    worker.save_with("l", Cell::default(), || panic!("no bytes"));
+    worker.flush().unwrap_err();
+    assert_eq!(worker.take_errors().len(), 2);
+    assert!(worker.failed_writes().is_empty());
+    worker.flush().unwrap();
+}
+
 #[test]
 fn a_position_is_in_a_cell() {
     assert_eq!(
@@ -624,6 +731,9 @@ fn a_panic_on_the_worker_is_an_error_and_it_goes_on() {
     // Nothing was written for a cell without bytes, and all else works.
     assert!(worker.read_now("l", cell).unwrap().is_none());
     worker.save("l", cell, vec![2]);
+    assert!(worker.flush().is_err(), "the bad cell still fails");
+    worker.take_errors();
+    worker.forget_failed();
     worker.flush().unwrap();
     assert_eq!(worker.cells("l").unwrap(), [cell]);
 }

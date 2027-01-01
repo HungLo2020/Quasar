@@ -137,6 +137,10 @@ impl Game {
         let mut grid = self.app.world_mut().get_mut::<TileGrid>(self.map).unwrap();
         grid.set_tile(1, x, y, gid).unwrap()
     }
+    fn state(&mut self) -> Mut<'_, TileWorldState> {
+        let world = self.app.world_mut();
+        world.get_mut::<TileWorldState>(self.map).unwrap()
+    }
     fn go(&mut self, x: f32) {
         self.go_to(x, -(GROUND as f32) + 3.0);
     }
@@ -268,6 +272,102 @@ fn a_file_that_cannot_be_read_is_reported_and_left_alone() {
     );
     drop(game);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "half a fi");
+}
+
+/// A change that can't be saved, because a folder is in the place of its
+/// file.
+#[test]
+fn what_cannot_be_saved_is_kept_and_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    write_map(dir.path(), &[("t", 2)]);
+    let save = dir.path().join("save");
+    let file = save.join("chunks/0.1.0.json");
+    let mut game = game(dir.path(), world(&save));
+    game.settle();
+    std::fs::create_dir_all(&file).unwrap();
+    assert!(game.dig(10, GROUND, 0));
+    game.ticks(1);
+    for _ in 0..2 {
+        let error = game.state().flush().unwrap_err();
+        assert!(error.contains("chunks 0,1,0"), "{error}");
+        game.ticks(1);
+    }
+    assert_eq!(game.state().not_saved(), 1);
+    let problems = game.state().problems().to_vec();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("(0, 1)"), "{problems:?}");
+    // It is there when the viewer comes back, also in another world with the
+    // same folder.
+    game.go(3000.5);
+    game.settle();
+    assert!(!game.grid().is_loaded(10, GROUND));
+    game.go(10.5);
+    game.settle();
+    assert_eq!(game.tile(10, GROUND), 0);
+    let map = game.map;
+    let change = |game: &mut Game, change: &dyn Fn(&mut TileWorld)| {
+        change(&mut game.app.world_mut().get_mut::<TileWorld>(map).unwrap());
+        game.settle();
+    };
+    change(&mut game, &|world| world.seed = 1);
+    assert_eq!(game.state().not_saved(), 1);
+    assert_eq!((game.tile(10, GROUND), game.tile(11, GROUND)), (0, STONE));
+    // A newer change takes its place.
+    assert!(game.dig(11, GROUND, 0));
+    game.ticks(1);
+    game.state().flush().unwrap_err();
+    assert_eq!(game.state().not_saved(), 1);
+
+    // With another folder the old one is still tried, without being asked.
+    let other = dir.path().join("other");
+    change(&mut game, &|world| {
+        world.saves = other.to_string_lossy().into();
+    });
+    assert_eq!(game.tile(10, GROUND + 1), STONE);
+    assert_eq!(game.state().not_saved(), 1);
+    game.state().flush().unwrap_err();
+    std::fs::remove_dir(&file).unwrap();
+    for _ in 0..1000 {
+        if game.state().not_saved() == 0 && file.is_file() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        game.ticks(1);
+    }
+    game.state().flush().unwrap();
+    assert!(!other.join("chunks/0.1.0.json").exists());
+    change(&mut game, &|world| {
+        world.saves = save.to_string_lossy().into();
+    });
+    assert_eq!((game.tile(10, GROUND), game.tile(11, GROUND)), (0, 0));
+}
+
+#[test]
+fn the_last_save_tries_again_what_failed() {
+    for forget in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        write_map(dir.path(), &[("t", 2)]);
+        let save = dir.path().join("save");
+        let file = save.join("chunks/0.1.0.json");
+        let mut first = game(dir.path(), world(&save));
+        first.settle();
+        std::fs::create_dir_all(&file).unwrap();
+        first.dig(10, GROUND, 0);
+        first.ticks(1);
+        first.state().flush().unwrap_err();
+        std::fs::remove_dir(&file).unwrap();
+        if forget {
+            first.state().forget_not_saved();
+            assert_eq!(first.state().not_saved(), 0);
+            first.state().flush().unwrap();
+        }
+        first.app.shutdown();
+        drop(first);
+        assert_eq!(file.exists(), !forget);
+        let mut second = game(dir.path(), world(&save));
+        second.settle();
+        assert_eq!(second.tile(10, GROUND), if forget { STONE } else { 0 });
+    }
 }
 
 #[test]

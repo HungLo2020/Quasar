@@ -161,21 +161,21 @@ if let Some(result) = handle.try_take() {
 worker.flush()?;
 ```
 
-- A load sees waiting saves even before they reach the disk. If an attempted write
-  fails, the worker reports the failure and subsequent loads may see the previous
-  stored contents.
+- A load sees what was saved last, even if that hasn't reached the disk yet or couldn't.
 - Saving the same cell again before it is written replaces the waiting write. Loads go
   before writes. Use `WorkerOptions::ORDERED` if the store needs every write in order.
 - A successful `flush`, or `sync` on the store itself, makes completed operations durable
   when the store and filesystem support the necessary barriers. Windows and some network
   drives decide themselves when a new file's name is on the disk, so there the last
   files can still be missing.
-- Failed writes, deletes and syncs are collected in `take_errors`. Its entries for a
-  store-wide sync failure have an empty level name and a default cell, not a specific
-  chunk. `flush` returns the first error since the last drain, even if a later barrier
-  succeeds. A new flush retries the store's sync, not failed cell writes: callers must
-  retain the newest unsaved values (or deletes) and resubmit them. Do not treat a drained
-  error list or a subsequent successful flush as proof that failed writes were saved.
+- A write or delete that fails, on a full disk for example, is kept in memory: the newest
+  one of each cell. Every `flush` tries them again, and so does `retry_failed`, which
+  doesn't wait. `failed_writes` lists them and `forget_failed` gives them up. When the
+  worker is dropped it tries a last time, so `flush` first and tell the player if that
+  fails.
+- `take_errors` says what went wrong since the last call. An error of the store's `sync`
+  is about all of it and has an empty level name. `flush` returns the first error that
+  you haven't taken yet, also if it has worked since.
 - `save_value` keeps the value too, so loading it back soon needs no decoding.
 - `prefetch` starts loading many cells. `read_now` reads on the calling thread and can
   be used from several threads at once.

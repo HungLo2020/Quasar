@@ -144,7 +144,11 @@ Bodies fall through places that aren't loaded. Mark creatures `Persistent` in a
 game with saves so that they [sleep](whole-games.md) until their ground is back,
 keep them close to a viewer, or give them a `TileViewer` of their own.
 
-`TileWorldState` has `stats()`, `problems()`, and `flush()` to save now.
+`TileWorldState` has `stats()`, `problems()`, and `flush()` to save now. Changes that
+can't be saved to the folder, on a full disk for example, stay in memory and are tried
+again every two seconds, also after `saves` was set to another folder. `not_saved()`
+counts those chunks. Before you remove a world, call `flush()`: on an error, keep the
+world and tell the player, or give the rest up with `forget_not_saved()`.
 
 ## Edges that fit
 
