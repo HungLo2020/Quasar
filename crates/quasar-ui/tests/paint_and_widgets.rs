@@ -1774,8 +1774,17 @@ fn an_option_list_longer_than_the_window_scrolls() {
         pointer: Some(over),
         ..UiInput::default()
     };
-    update_with(&mut ui, wheel(5.0), 1.0, &Letters);
-    assert_eq!(check(&ui)[0], 5);
+    update_with(&mut ui, wheel(4.0), 1.0, &Letters);
+    // A touchpad moves it by parts of a row.
+    let row = ui.theme().row_height;
+    for part in 1..=4 {
+        let touch = UiInput {
+            scroll_pixels: Vec2::new(0.0, -row / 4.0),
+            ..wheel(0.0)
+        };
+        update_with(&mut ui, touch, 1.0, &Letters);
+        assert_eq!(check(&ui)[0], 4 + part / 4);
+    }
     update_with(&mut ui, wheel(100.0), 1.0, &Letters);
     assert_eq!(check(&ui).last(), Some(&39));
     let last = ui.select_option_rect(id, 39).unwrap().center();

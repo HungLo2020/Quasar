@@ -62,8 +62,10 @@ pub enum UiInputEvent {
         button: PointerButton,
         pressed: bool,
     },
-    /// Wheel lines.
+    /// Lines of a mouse wheel ([`UiInput::scroll`]).
     Scroll(Vec2),
+    /// Pixels of a touchpad ([`UiInput::scroll_pixels`]).
+    ScrollPixels(Vec2),
     /// The modifier state changed.
     Modifiers(Modifiers),
 }
@@ -141,6 +143,10 @@ impl EventCursor {
             }
             UiInputEvent::Scroll(delta) => UiInput {
                 scroll: *delta,
+                ..self.base()
+            },
+            UiInputEvent::ScrollPixels(delta) => UiInput {
+                scroll_pixels: *delta,
                 ..self.base()
             },
             UiInputEvent::Modifiers(modifiers) => {

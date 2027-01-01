@@ -270,6 +270,8 @@ impl CodePanels {
                 .map(|r| Vec2::new(r.x, r.y))
                 .unwrap_or(Vec2::ZERO);
             for e in viewport_events(events, node) {
+                // Touchpads scroll by less than a line at a time.
+                let (mut notches, mut lines) = (1, 0);
                 let (position, modifiers, button, kind) = match e {
                     ViewportEvent::Pressed {
                         button,
@@ -292,16 +294,17 @@ impl CodePanels {
                         delta,
                         position,
                         modifiers,
-                    } => (
-                        position,
-                        modifiers,
-                        quasar_ui::PointerButton::Primary,
-                        if delta.y > 0.0 {
+                    } => {
+                        let [notch, line] = &mut self.term_wheel;
+                        notches = notch.add(delta.y).unsigned_abs();
+                        lines = line.add(delta.y * 3.0);
+                        let kind = if delta.y > 0.0 {
                             PointerKind::WheelUp
                         } else {
                             PointerKind::WheelDown
-                        },
-                    ),
+                        };
+                        (position, modifiers, quasar_ui::PointerButton::Primary, kind)
+                    }
                 };
                 let Some((line, col)) = self.term_cell(origin + position) else {
                     continue;
@@ -327,7 +330,12 @@ impl CodePanels {
                     shift: modifiers.shift,
                     alt: modifiers.alt,
                 };
-                if !t.is_selecting() && t.pointer(event).unwrap_or(false) {
+                if !t.is_selecting() && t.takes_pointer(&event) {
+                    for _ in 0..notches {
+                        if t.pointer(event).is_err() {
+                            break;
+                        }
+                    }
                     continue;
                 }
                 match e {
@@ -352,9 +360,7 @@ impl CodePanels {
                             self.clipboard_set(text);
                         }
                     }
-                    ViewportEvent::Scrolled { delta, .. } => {
-                        t.scroll((delta.y * 3.0).round() as i32);
-                    }
+                    ViewportEvent::Scrolled { .. } => t.scroll(lines),
                     _ => {}
                 }
             }

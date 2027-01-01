@@ -146,9 +146,16 @@ offset and `anchor`. A panel arranges its children with a `PanelLayout`:
 - `Absolute`: children sit at their own offset or anchor.
 
 A panel with `clip` cuts off what goes past its edges. With `scrollable` it scrolls
-with the mouse wheel. The built-in themes show no scroll bars; set
+with the mouse wheel or a touchpad. The built-in themes show no scroll bars; set
 `Theme::scroll_bar` to a width to show them everywhere, or call `set_scroll_bar` for
 one panel.
+
+A wheel reports lines and a touchpad physical pixels, so `UiInput` has both: `scroll`
+and `scroll_pixels`. If you build the events yourself, they are `UiInputEvent::Scroll`
+and `UiInputEvent::ScrollPixels`. A panel follows the fingers exactly; a list moves by
+whole rows, and small movements add up until they make one. In widgets of your own,
+`Ui::scroll_lines(&input)` gives both as lines, often less than one, and `WheelSteps`
+adds them up to whole steps.
 
 The `Layer` of a root says what lies on top, for drawing and for the mouse: `Hud` is
 above `Normal`, and `Overlay`, for menus and dialogs, is above both. Within a layer the
@@ -437,7 +444,7 @@ dock.finish(&mut ui, root, Vec2::ZERO);
 let frame = ui.update(&input, area, 1.0, Edges::ZERO, &MonospaceMeasure, 0.016);
 let mut changes: Vec<DockAreaEvent> = frame.events.iter().filter_map(|e| dock.event(e)).collect();
 changes.extend(dock.pointer(input.pointer, input.primary_down));
-changes.extend(dock.wheel(input.pointer, input.scroll));
+changes.extend(dock.wheel(input.pointer, ui.scroll_lines(&input)));
 ```
 
 Rebuild the UI when there are changes. On `DockAreaEvent::Changed`, `Activated` and

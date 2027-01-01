@@ -1218,7 +1218,7 @@ impl Workbench {
         if let Some(change) = self.dock.pointer(input.pointer, input.primary_down) {
             self.dock_changed(editor, change);
         }
-        if let Some(change) = self.dock.wheel(input.pointer, input.scroll) {
+        if let Some(change) = (self.dock).wheel(input.pointer, self.ui.scroll_lines(input)) {
             self.dock_changed(editor, change);
         }
         let composing = (composing.0.as_str(), composing.1);

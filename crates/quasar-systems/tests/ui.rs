@@ -1,7 +1,9 @@
 //! The UI components in a running app, used with the mouse and keyboard the
 //! way a player, a script or an AI does.
 use quasar_components::{AssetRoot, InLevel, Level, ViewedLevel};
-use quasar_input::{Binding, Bindings, Button, GamepadAxis, GamepadButton, Key, MouseButton};
+use quasar_input::{
+    Binding, Bindings, Button, GamepadAxis, GamepadButton, InputEvent, InputState, Key, MouseButton,
+};
 use quasar_runtime::prelude::*;
 use quasar_systems::ui::*;
 use quasar_ui::Rect;
@@ -565,6 +567,53 @@ fn a_panel_scrolls_and_clips_what_does_not_fit() {
     // What was scrolled away cannot be clicked where it would be.
     play(&mut app, "cursor 50 130; click left");
     assert_eq!(seen(&app).actions.len(), 1);
+}
+
+#[test]
+fn a_touchpad_scrolls_a_panel_and_the_game_does_not_see_it() {
+    #[derive(Resource, Default)]
+    struct Turns(usize);
+    let mut app = app();
+    init_window(&mut app);
+    app.init_resource::<Turns>().add_systems(
+        Frame,
+        |mut turns: ResMut<Turns>, input: Res<Input>| {
+            let turned = |e: &&InputEvent| matches!(e, InputEvent::Scroll { .. });
+            turns.0 += input.0.events().iter().filter(turned).count();
+        },
+    );
+    let w = app.world_mut();
+    let list = UiPanel {
+        scroll: true,
+        padding: 0.0,
+        ..UiPanel::default()
+    };
+    let list = (list, UiPlace::default().with_size(200.0, 100.0));
+    let list = w.spawn(list).id();
+    let place = UiPlace::default().with_size(200.0, 500.0);
+    let inside = w
+        .spawn((UiButton::new("a", "a"), place, ChildOf(list)))
+        .id();
+    assert_eq!(rect(&mut app, inside).y, 0.0);
+    // Two fingers that move by these pixels in one frame.
+    let swipe = |app: &mut App, pixels: &[f64]| {
+        let mut state = InputState::default();
+        state.cursor_moved(50.0, 50.0);
+        for y in pixels {
+            state.scroll((0.0, 0.0), (0.0, *y));
+        }
+        app.world_mut().resource_mut::<Input>().0 = state.frame(1);
+        app.frame(Duration::from_millis(16));
+        (rect(app, inside).y, app.world().resource::<Turns>().0)
+    };
+    assert_eq!(swipe(&mut app, &[-7.0]), (-7.0, 0));
+    assert_eq!(swipe(&mut app, &[-13.0, 5.0]), (-15.0, 0));
+    // There and back in one frame is the panel's too.
+    assert_eq!(swipe(&mut app, &[-5.0, 5.0]), (-15.0, 0));
+    // A captured cursor is nowhere, so the game gets it.
+    let mut window = app.world_mut().resource_mut::<WindowState>();
+    window.cursor_captured = true;
+    assert_eq!(swipe(&mut app, &[-5.0]), (-15.0, 1));
 }
 
 #[test]

@@ -29,7 +29,7 @@ pub enum ViewportEvent {
         position: Vec2,
         modifiers: Modifiers,
     },
-    /// Wheel or trackpad scroll over the cell.
+    /// Wheel or touchpad scrolling over the cell, in lines and parts of them.
     Scrolled {
         delta: Vec2,
         position: Vec2,

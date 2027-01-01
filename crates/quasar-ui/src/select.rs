@@ -2,7 +2,7 @@
 use crate::math::{Rect, Vec2};
 use crate::paint::{PaintCommand, line_top};
 use crate::theme::{Color, TextStyle};
-use crate::ui::{list_visible_rows, wheel_rows};
+use crate::ui::list_visible_rows;
 use crate::widget::*;
 use crate::{TextMeasure, Ui};
 
@@ -160,7 +160,8 @@ impl Ui {
             // the rest waits.
             frame.consumed_pointer = input.pointer.is_some_and(|p| rect.contains(p));
             if frame.consumed_pointer {
-                let first = list.shown.start as i64 + wheel_rows(input.scroll.y);
+                let lines = self.scroll_lines(input).y;
+                let first = list.shown.start as i64 + self.wheel_rows(id, lines);
                 self.select_scroll = first.max(0) as usize;
             }
             frame.consumed = frame.consumed_pointer;

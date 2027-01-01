@@ -78,7 +78,7 @@ pub fn from_frame_input(input: &FrameInput, bindings: &UiBindings) -> UiInput {
         },
         input.modifiers(),
         input.cursor_physical(),
-        input.scroll_lines(),
+        [input.scroll_lines(), input.scroll_pixels()],
         input.text(),
         input.preedit(),
         input.preedit_cursor(),
@@ -105,7 +105,7 @@ pub fn from_input_state(input: &InputState, bindings: &UiBindings) -> UiInput {
         },
         input.modifiers(),
         input.cursor_physical,
-        input.scroll_lines,
+        [input.scroll_lines, input.scroll_pixels],
         &input.text,
         &input.preedit,
         input.preedit_cursor,
@@ -158,6 +158,10 @@ fn command_key(key: Key, modifiers: quasar_input::Modifiers) -> Option<UiKey> {
     })
 }
 
+fn vec2((x, y): (f64, f64)) -> crate::Vec2 {
+    crate::Vec2::new(x as f32, y as f32)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build(
     action: &dyn Fn(&str) -> bool,
@@ -167,7 +171,7 @@ fn build(
     mouse: &dyn Fn(MouseButton) -> (bool, bool, bool),
     mods: quasar_input::Modifiers,
     cursor: Option<(f64, f64)>,
-    scroll: (f64, f64),
+    scroll: [(f64, f64); 2],
     text: &str,
     preedit: &str,
     preedit_cursor: usize,
@@ -192,7 +196,8 @@ fn build(
         primary_down: primary.down,
         primary_pressed: primary.pressed,
         primary_released: primary.released,
-        scroll: crate::Vec2::new(scroll.0 as f32, scroll.1 as f32),
+        scroll: vec2(scroll[0]),
+        scroll_pixels: vec2(scroll[1]),
         up: action(&bindings.up) || repeating(Key::ArrowUp) && !pressed(Key::ArrowUp),
         down: action(&bindings.down) || repeating(Key::ArrowDown) && !pressed(Key::ArrowDown),
         left: action(&bindings.left) || repeating(Key::ArrowLeft) && !pressed(Key::ArrowLeft),
@@ -349,12 +354,12 @@ fn events(
                     });
                 }
             }
-            InputEvent::Scroll { lines, .. } => {
+            InputEvent::Scroll { lines, pixels, .. } => {
                 if *lines != (0.0, 0.0) {
-                    out.push(UiInputEvent::Scroll(crate::Vec2::new(
-                        lines.0 as f32,
-                        lines.1 as f32,
-                    )));
+                    out.push(UiInputEvent::Scroll(vec2(*lines)));
+                }
+                if *pixels != (0.0, 0.0) {
+                    out.push(UiInputEvent::ScrollPixels(vec2(*pixels)));
                 }
             }
             InputEvent::Modifiers(m) => out.push(UiInputEvent::Modifiers(modifiers(*m))),

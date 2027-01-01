@@ -251,6 +251,8 @@ pub struct Ui {
     pub(crate) select_open: Option<NodeId>,
     /// The first option that list shows.
     pub(crate) select_scroll: usize,
+    /// The list that was scrolled last, and the part of a row still to come.
+    pub(crate) wheel: (Option<NodeId>, crate::WheelSteps),
     /// The number box being typed in, and the step button held down.
     pub(crate) number_edit: Option<crate::number::NumberEdit>,
     pub(crate) number_hold: Option<crate::number::NumberHold>,
@@ -310,6 +312,7 @@ impl Ui {
             focus_navigation: FocusNavigation::TreeOrder,
             select_open: None,
             select_scroll: 0,
+            wheel: Default::default(),
             number_edit: None,
             number_hold: None,
         }
@@ -968,7 +971,8 @@ impl Ui {
     /// Scrolls what is under the pointer. Returns whether a panel moved, so
     /// that what is in it has to be laid out again.
     fn wheel(&mut self, input: &UiInput, frame: &mut UiFrame) -> bool {
-        if input.scroll == Vec2::ZERO || !input.scroll.finite() {
+        let lines = self.scroll_lines(input);
+        if lines == Vec2::ZERO {
             return false;
         }
         let Some(id) = input
@@ -977,19 +981,21 @@ impl Ui {
         else {
             return false;
         };
-        let step = self.theme.row_height * self.scale;
+        let step = self.row_pixels();
         let list_height = self
             .layout
             .iter()
             .find(|entry| entry.id == id)
             .map_or(0.0, |entry| entry.rect.height);
+        let rows = self.wheel_rows(id, lines.y);
         let node = self.nodes.get_mut(&id).unwrap();
         if let Widget::List { items, scroll, .. } = &mut node.widget {
-            let rows = wheel_rows(input.scroll.y);
             let visible = list_visible_rows(list_height, step);
             let max = items.len().saturating_sub(visible) as i64;
             let next = (*scroll as i64 + rows).clamp(0, max.max(0)) as usize;
-            if next != *scroll {
+            // Less than a row is used too: it counts for the next one.
+            let goes_on = lines.y < 0.0 && (next as i64) < max || lines.y > 0.0 && next > 0;
+            if next != *scroll || goes_on {
                 *scroll = next;
                 frame.consumed = true;
                 frame.consumed_pointer = true;
@@ -1004,10 +1010,10 @@ impl Ui {
                     Vec2::new(entry.rect.width, entry.rect.height)
                 });
             let before = node.scroll;
-            node.scroll.y = (node.scroll.y - input.scroll.y * step)
-                .clamp(0.0, (content.y - panel_size.y).max(0.0));
-            node.scroll.x = (node.scroll.x - input.scroll.x * step)
-                .clamp(0.0, (content.x - panel_size.x).max(0.0));
+            node.scroll.y =
+                (node.scroll.y - lines.y * step).clamp(0.0, (content.y - panel_size.y).max(0.0));
+            node.scroll.x =
+                (node.scroll.x - lines.x * step).clamp(0.0, (content.x - panel_size.x).max(0.0));
             if node.scroll != before {
                 frame.consumed = true;
                 frame.consumed_pointer = true;
@@ -1023,7 +1029,8 @@ impl Ui {
         // A stationary pointer must not reclaim selection after keyboard navigation.
         let pointer_moved = input.pointer.is_some() && input.pointer != self.last_pointer;
         self.last_pointer = input.pointer;
-        if pointer_moved || input.primary_pressed || input.scroll != Vec2::ZERO {
+        let scrolled = input.scroll != Vec2::ZERO || input.scroll_pixels != Vec2::ZERO;
+        if pointer_moved || input.primary_pressed || scrolled {
             self.pointer_active = true;
             self.focus_anchor = None;
         }
@@ -1765,15 +1772,6 @@ impl Ui {
             frame.events.push(UiEvent::TextChanged { id, text: value });
         }
     }
-}
-
-/// How many rows the wheel moves a list by: at least one, so that the small
-/// steps of a trackpad move it too.
-pub(crate) fn wheel_rows(scroll: f32) -> i64 {
-    if scroll == 0.0 || !scroll.is_finite() {
-        return 0;
-    }
-    -scroll.signum() as i64 * scroll.abs().round().max(1.0) as i64
 }
 
 /// Whole rows of `row` height that fit in `height` (at least one).

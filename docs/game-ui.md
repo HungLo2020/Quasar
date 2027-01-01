@@ -112,8 +112,8 @@ A `UiPanel` arranges its children with a `layout`: `column` (default), `row`,
 - `image` for a picture as background, with `slice` for borders that keep their
   size when it stretches. `color` tints it and is nearly black by default, so set it
   to `[1, 1, 1, 1]`. The same goes for the `image` and the blue `color` of a `UiButton`
-- `scroll` to scroll what doesn't fit with the mouse wheel, and `scroll_bar`, a
-  width, to show a bar that can be dragged
+- `scroll` to scroll what doesn't fit with the mouse wheel or a touchpad, and
+  `scroll_bar`, a width, to show a bar that can be dragged
 - `menu`, see [Menus](#menus-and-input)
 
 `UiPanel::invisible(layout)` only arranges. A panel without a visible background

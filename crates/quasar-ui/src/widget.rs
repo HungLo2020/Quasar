@@ -1375,7 +1375,9 @@ pub enum UiEvent {
         delta: Vec2,
         modifiers: Modifiers,
     },
-    /// Wheel scrolling over a pointer-event node (in lines).
+    /// Scrolling over a pointer-event node, in lines. A touchpad gives small
+    /// parts of them ([`Ui::scroll_lines`](crate::Ui::scroll_lines)); for
+    /// whole steps, use [`WheelSteps`](crate::WheelSteps).
     Scrolled {
         id: NodeId,
         delta: Vec2,
@@ -1461,7 +1463,12 @@ pub struct UiInput {
     pub primary_down: bool,
     pub primary_pressed: bool,
     pub primary_released: bool,
+    /// Lines, as mouse wheels count them. Up is positive.
     pub scroll: Vec2,
+    /// Physical pixels, as touchpads count them, besides `scroll` and not
+    /// instead of it. Down for the fingers is positive, and moves the contents
+    /// down with them.
+    pub scroll_pixels: Vec2,
     pub up: bool,
     pub down: bool,
     pub left: bool,

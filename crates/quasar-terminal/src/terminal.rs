@@ -450,14 +450,23 @@ impl Terminal {
         self.mode().intersects(TermMode::MOUSE_MODE)
     }
 
+    /// Whether [`pointer`](Self::pointer) would give this event to the program.
+    pub fn takes_pointer(&self, event: &Pointer) -> bool {
+        let mode = self.mode();
+        let wheel = matches!(event.kind, PointerKind::WheelUp | PointerKind::WheelDown);
+        !event.shift
+            && (mode.intersects(TermMode::MOUSE_MODE)
+                || wheel && mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL))
+    }
+
     /// Gives the program a mouse event. False when it wants none, or Shift
     /// is held: then select text or scroll instead. A wheel over a program
     /// that fills the screen, such as `less`, sends arrow keys.
     pub fn pointer(&mut self, mut event: Pointer) -> io::Result<bool> {
-        let mode = self.mode();
-        if event.shift {
+        if !self.takes_pointer(&event) {
             return Ok(false);
         }
+        let mode = self.mode();
         event.line = event.line.min(self.size.lines - 1);
         event.col = event.col.min(self.size.cols - 1);
         if mode.intersects(TermMode::MOUSE_MODE) {
@@ -471,9 +480,6 @@ impl Terminal {
             PointerKind::WheelDown => "down",
             _ => return Ok(false),
         };
-        if !mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
-            return Ok(false);
-        }
         let key = Key {
             name: arrow,
             ..Key::default()

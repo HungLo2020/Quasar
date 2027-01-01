@@ -801,7 +801,7 @@ impl UiScreen {
                 self.keys &= captured;
                 !captured
             }
-            UiInputEvent::Scroll(_) => !captured,
+            UiInputEvent::Scroll(_) | UiInputEvent::ScrollPixels(_) => !captured,
             UiInputEvent::Key { key, .. } => {
                 let moves = matches!(
                     key,

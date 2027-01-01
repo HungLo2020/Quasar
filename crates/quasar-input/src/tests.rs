@@ -915,6 +915,50 @@ fn scroll_consumption_propagates_across_frame_copies_without_hiding_other_input(
 }
 
 #[test]
+fn scrolling_back_and_forth_is_consumed_too() {
+    let none = (0.0, 0.0);
+    let (up, down) = ((0.0, 3.0), (0.0, -3.0));
+    let scrolls = |view: &FrameInput| {
+        let scrolls = |event: &&InputEvent| matches!(event, InputEvent::Scroll { .. });
+        view.events().iter().filter(scrolls).count()
+    };
+    for [first, second] in [
+        [(up, none), (down, none)],
+        [(none, up), (none, down)],
+        [(up, down), (down, up)],
+    ] {
+        // In one frame.
+        let mut input = InputState::default();
+        input.key_event(Some(Key::KeyA), KeyState::Pressed, None);
+        input.scroll(first.0, first.1);
+        input.scroll(second.0, second.1);
+        let mut ui = input.frame(1);
+        let mut other = ui.clone();
+        assert_eq!((ui.scroll_lines(), ui.scroll_pixels()), (none, none));
+        assert!(ui.consume_scroll());
+        assert!(!ui.consume_scroll());
+        other.consume_as(&ui);
+        ui.apply_consumption(&mut input);
+        for view in [&ui, &other, &input.frame(2)] {
+            assert_eq!(scrolls(view), 0);
+            assert!(view.pressed(Key::KeyA));
+        }
+
+        // In two frames that become one.
+        let mut input = InputState::default();
+        input.scroll(first.0, first.1);
+        let earlier = input.frame(1);
+        input.consume_edges();
+        input.scroll(second.0, second.1);
+        let mut both = input.frame(2);
+        both.prepend_transient(&earlier);
+        assert_eq!((both.scroll_lines(), scrolls(&both)), (none, 2));
+        assert!(both.consume_scroll());
+        assert_eq!(scrolls(&both), 0);
+    }
+}
+
+#[test]
 fn pending_events_are_bounded() {
     let mut input = InputState::default();
     for index in 0..(MAX_PENDING_EVENTS * 2) {

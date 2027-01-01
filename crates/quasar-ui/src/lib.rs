@@ -87,6 +87,7 @@ mod values;
 pub mod viewport;
 #[cfg(feature = "viewport-gpu")]
 pub mod viewport_target;
+mod wheel;
 mod widget;
 
 pub use access::{
@@ -123,6 +124,7 @@ pub use slider::{SliderKeys, SliderOptions};
 pub use sprite::{SliceMode, SlicePiece, SpriteSlice, SpriteStyle, ThemeSprites, nine_slice};
 pub use theme::{Color, SelectionStyle, TextStyle, Theme};
 pub use ui::{HoverPolicy, Ui, UiError, UiNode, UiResult};
+pub use wheel::WheelSteps;
 pub use widget::{
     ActionId, Align, Anchor, Border, Gradient, LabelWrap, Layer, LayoutEntry, LayoutItem, Length,
     MonospaceMeasure, NodeId, NodeStyle, PanelLayout, RichSpan, StackDirection, TextLook,

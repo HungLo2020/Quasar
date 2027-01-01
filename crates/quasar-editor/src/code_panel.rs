@@ -144,6 +144,9 @@ pub struct CodePanels {
     /// Rects of the text areas last frame.
     code_rect: Option<quasar_ui::Rect>,
     term_rect: Option<quasar_ui::Rect>,
+    /// Scrolling over the terminal: for a program in it, and through its
+    /// history.
+    term_wheel: [quasar_ui::WheelSteps; 2],
     /// Status shown in the workbench status line.
     pub status: Option<String>,
     /// The last message of a build that went there.
@@ -166,6 +169,7 @@ impl Default for CodePanels {
             clipboard: None,
             code_rect: None,
             term_rect: None,
+            term_wheel: Default::default(),
             status: None,
             build_seen: String::new(),
         }

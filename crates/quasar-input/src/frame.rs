@@ -449,14 +449,18 @@ impl FrameInput {
         found
     }
 
+    /// Consumes scrolling in lines and pixels, and its events: also those
+    /// that go back and forth, which add up to nothing.
     pub fn consume_scroll(&mut self) -> bool {
-        let found = self.scroll_lines != (0.0, 0.0) || self.scroll_pixels != (0.0, 0.0);
+        let scrolls = |event: &InputEvent| matches!(event, InputEvent::Scroll { .. });
+        let found = self.scroll_lines != (0.0, 0.0)
+            || self.scroll_pixels != (0.0, 0.0)
+            || self.events.iter().any(scrolls);
         if found {
             self.scroll_lines = (0.0, 0.0);
             self.scroll_pixels = (0.0, 0.0);
             self.consumed.scroll = true;
-            self.events
-                .retain(|event| !matches!(event, InputEvent::Scroll { .. }));
+            self.events.retain(|event| !scrolls(event));
         }
         found
     }

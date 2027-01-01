@@ -346,7 +346,7 @@ impl DockArea {
     }
 
     /// Scrolls the tab bar under `pointer` by a wheel movement (`scroll`
-    /// in lines, as [`crate::UiInput::scroll`]): down or right shows later
+    /// in lines, from [`Ui::scroll_lines`](crate::Ui::scroll_lines)): down or right shows later
     /// tabs.
     pub fn wheel(&mut self, pointer: Option<Vec2>, scroll: Vec2) -> Option<DockAreaEvent> {
         let p = pointer?;

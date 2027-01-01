@@ -316,11 +316,12 @@ impl Ui {
             && self.reports_pointer(id)
         {
             frame.consumed_pointer = true;
-            if input.scroll.finite() && input.scroll != Vec2::ZERO {
+            let delta = self.scroll_lines(input);
+            if delta != Vec2::ZERO {
                 frame.consumed = true;
                 frame.events.push(UiEvent::Scrolled {
                     id,
-                    delta: input.scroll,
+                    delta,
                     position: self.local(id, pointer),
                     modifiers,
                 });
