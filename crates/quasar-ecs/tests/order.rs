@@ -241,3 +241,75 @@ fn the_next_holder_of_an_id_takes_over() {
     assert_eq!(holds(&world), (None, 0));
     assert_eq!(world.resource::<NetworkIds>().len(), 2);
 }
+
+#[test]
+fn replacing_a_marker_keeps_its_slot_but_removing_then_readding_waits_until_next_walk() {
+    let mut world = World::new();
+    world.init_resource::<EntityOrder<Ticking>>();
+    let [a, b, c, d] =
+        [0, 1, 2, 3].map(|i| world.spawn((Value(i), InOrder::<Ticking>::new())).id());
+    let mut seen = Vec::new();
+    let visited = run_in_order::<Ticking>(&mut world, |world, entity| {
+        seen.push(entity);
+        if entity == a {
+            // Replacing a marker already present is not a new insertion.
+            world.entity_mut(b).insert(InOrder::<Ticking>::new());
+            // An entity removed before its turn and then added again is new to this order.
+            world.entity_mut(c).remove::<InOrder<Ticking>>();
+            world.entity_mut(c).insert(InOrder::<Ticking>::new());
+        }
+    });
+    assert_eq!(visited, 3);
+    assert_eq!(seen, [a, b, d]);
+    assert_eq!(
+        world.resource::<EntityOrder<Ticking>>().to_vec(),
+        [a, b, d, c]
+    );
+    seen.clear();
+    assert_eq!(run_in_order::<Ticking>(&mut world, |_, e| seen.push(e)), 4);
+    assert_eq!(seen, [a, b, d, c]);
+}
+
+#[test]
+fn ids_keep_the_next_waiter_on_replacement_and_do_not_recycle_high_water_marks() {
+    let mut world = World::new();
+    world.init_resource::<NetworkIds>();
+    world.init_resource::<Uuids>();
+    let low = (NetworkId(7), GameUuid(7));
+    let high = (NetworkId(25), GameUuid(100));
+    let a = world.spawn(low).id();
+    let b = world.spawn(low).id();
+    let c = world.spawn(low).id();
+    let other = world.spawn(high).id();
+    assert_eq!(
+        world.resource::<NetworkIds>().duplicates(),
+        &[(low.0, b), (low.0, c)]
+    );
+    assert_eq!(
+        world.resource::<Uuids>().duplicates(),
+        &[(low.1, b), (low.1, c)]
+    );
+    world.entity_mut(b).insert(high);
+    assert_eq!(
+        world.resource::<NetworkIds>().duplicates(),
+        &[(low.0, c), (high.0, b)]
+    );
+    assert_eq!(
+        world.resource::<Uuids>().duplicates(),
+        &[(low.1, c), (high.1, b)]
+    );
+    world.despawn(a);
+    world.despawn(other);
+    assert_eq!(world.resource::<NetworkIds>().get(low.0), Some(c));
+    assert_eq!(world.resource::<Uuids>().get(low.1), Some(c));
+    assert_eq!(world.resource::<NetworkIds>().get(high.0), Some(b));
+    assert_eq!(world.resource::<Uuids>().get(high.1), Some(b));
+    world.despawn(b);
+    world.despawn(c);
+    assert!(world.resource::<NetworkIds>().is_empty());
+    assert!(world.resource::<Uuids>().is_empty());
+    assert!(world.resource::<NetworkIds>().duplicates().is_empty());
+    assert!(world.resource::<Uuids>().duplicates().is_empty());
+    assert_eq!(world.resource_mut::<NetworkIds>().allocate(), NetworkId(26));
+    assert_eq!(world.resource_mut::<Uuids>().allocate(), GameUuid(101));
+}
