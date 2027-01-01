@@ -1,15 +1,15 @@
 #![cfg(feature = "async")]
 
 use quasar_assets::{
-    Asset, AssetErrorKind, AssetLoader, AssetServer, AsyncAssetServer, AsyncConfig, BytesLoader,
-    FileSource, LoadContext, MemorySource,
+    Asset, AssetErrorKind, AssetLoader, AssetPath, AssetServer, AsyncAssetServer, AsyncConfig,
+    BytesLoader, FileSource, LoadContext, MemorySource,
 };
 #[cfg(feature = "hot-reload")]
 use std::time::Instant;
 use std::{
     sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
     time::Duration,
 };
@@ -37,17 +37,25 @@ impl AssetLoader for TextLoader {
 }
 
 struct BlockingLoader {
-    gate: Arc<(Mutex<bool>, Condvar)>,
-    started: Arc<AtomicBool>,
+    entered: Sender<AssetPath>,
+    release: Mutex<Receiver<()>>,
 }
 impl AssetLoader for BlockingLoader {
     type Asset = Text;
-    fn load(&self, _: &LoadContext<'_>) -> Result<Self::Asset, quasar_assets::AssetError> {
-        self.started.store(true, Ordering::Release);
-        let (lock, condition) = &*self.gate;
-        let mut released = lock.lock().unwrap();
-        while !*released {
-            released = condition.wait(released).unwrap();
+    fn load(&self, context: &LoadContext<'_>) -> Result<Self::Asset, quasar_assets::AssetError> {
+        self.entered.send(context.path().clone()).unwrap();
+        // Disconnecting the release channel opens the gate for good, even when a test panics.
+        if self
+            .release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            == Err(RecvTimeoutError::Timeout)
+        {
+            return Err(quasar_assets::AssetError::new(
+                AssetErrorKind::Loader,
+                "test gate timed out",
+            ));
         }
         Ok(Text("blocked".into()))
     }
@@ -158,22 +166,32 @@ fn only_an_invalidated_asset_is_stale() {
     assert!(a.is_stale(after) && b.is_stale(after));
 }
 
-#[test]
-fn async_queue_is_bounded_and_queued_work_can_be_cancelled() {
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let started = Arc::new(AtomicBool::new(false));
+fn blocking_server(queue_capacity: usize) -> (AsyncAssetServer, Sender<()>, Receiver<AssetPath>) {
+    let (entered, started) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
     let mut server = AssetServer::new();
     server.register(TextLoader);
     server.register(BlockingLoader {
-        gate: Arc::clone(&gate),
-        started: Arc::clone(&started),
+        entered,
+        release: Mutex::new(gate),
     });
     server.mount("", memory()).unwrap();
-    let server = AsyncAssetServer::new(server, AsyncConfig { queue_capacity: 1 }).unwrap();
+    let server = AsyncAssetServer::new(server, AsyncConfig { queue_capacity }).unwrap();
+    (server, release, started)
+}
+
+#[test]
+fn async_queue_is_bounded_and_queued_work_can_be_cancelled() {
+    let (server, release, started) = blocking_server(1);
+    // Declare the release guard after the server so unwinding opens the gate before joining.
+    let release_gate = release;
     let mut first = server.load::<BlockingLoader>("a.txt").unwrap();
-    while !started.load(Ordering::Acquire) {
-        std::thread::yield_now();
-    }
+    assert_eq!(
+        started
+            .recv_timeout(Duration::from_secs(3))
+            .expect("loader entered"),
+        AssetPath::parse("a.txt").unwrap()
+    );
     let mut queued = server.load::<BlockingLoader>("b.txt").unwrap();
     let third = server.load::<BlockingLoader>("c.txt");
     assert!(matches!(
@@ -181,19 +199,53 @@ fn async_queue_is_bounded_and_queued_work_can_be_cancelled() {
         Err(error) if error.kind() == AssetErrorKind::QueueFull
     ));
     queued.cancel();
-    {
-        let (lock, condition) = &*gate;
-        *lock.lock().unwrap() = true;
-        condition.notify_all();
-    }
+    drop(release_gate);
     assert_eq!(take(&mut first).unwrap().handle.0, "blocked");
     assert!(matches!(
         take(&mut queued),
         Err(error) if error.kind() == AssetErrorKind::Cancelled
     ));
+    assert_eq!(
+        started.try_recv(),
+        Err(TryRecvError::Empty),
+        "a cancelled job must not enter the loader"
+    );
     let mut recovered = server.load::<TextLoader>("a.txt").unwrap();
     // Different loader type is fine; the worker is still alive.
     assert_eq!(take(&mut recovered).unwrap().handle.0, "alpha");
+}
+
+#[test]
+fn dropping_a_queued_request_does_not_load_or_cache_it() {
+    let (server, release, started) = blocking_server(2);
+    let release_gate = release;
+    let mut first = server.load::<BlockingLoader>("a.txt").unwrap();
+    assert_eq!(
+        started
+            .recv_timeout(Duration::from_secs(3))
+            .expect("loader entered"),
+        AssetPath::parse("a.txt").unwrap()
+    );
+    let dropped = server.load::<BlockingLoader>("b.txt").unwrap();
+    drop(dropped);
+    // This job runs after the dropped request, so no sleep or scheduling guess is needed.
+    let mut check = server
+        .run(|assets| (assets.is_cached("a.txt"), assets.is_cached("b.txt")))
+        .unwrap();
+    drop(release_gate);
+    assert_eq!(take(&mut first).unwrap().handle.0, "blocked");
+    assert_eq!(
+        check
+            .wait(Duration::from_secs(3))
+            .expect("cache query")
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(
+        started.try_recv(),
+        Err(TryRecvError::Empty),
+        "a dropped job must not enter the loader"
+    );
 }
 
 #[test]
