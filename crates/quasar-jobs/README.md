@@ -1,7 +1,7 @@
 # quasar-jobs
 
 A pool of threads for background work, with priorities, dependencies, progress and
-cancellation.
+cancellation. Its threads can let the rest of the program go first.
 
 ```rust
 use quasar_jobs::{JobError, JobPool, JobPoolConfig};

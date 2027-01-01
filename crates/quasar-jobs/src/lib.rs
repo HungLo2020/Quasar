@@ -10,6 +10,7 @@ mod progress;
 mod scope;
 mod state;
 
+pub use background::lower_this_thread;
 pub use error::{JobError, JobErrorKind};
 pub use handle::{JobDependency, JobHandle};
 pub use parallel::parallel;

@@ -3,7 +3,7 @@ use quasar_diagnostics::{Diagnostics, Field};
 
 use crate::{
     JobContext, JobDependency, JobError, JobHandle, JobId, JobPriority, JobStatus,
-    background::lower_this_thread,
+    background::{BACKGROUND, lower_this_thread},
     ended, ending,
     progress::Control,
     state::{Inner, Job, State, Task, worker_loop},
@@ -12,12 +12,16 @@ use std::{
     any::Any,
     cmp::Reverse,
     error::Error,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
 };
+
+/// What each worker calls first, with its number.
+type Start = Arc<dyn Fn(usize) + Send + Sync>;
 
 static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -52,7 +56,7 @@ pub struct JobPoolConfig {
     /// of the game, for long work that only gets the time that frames leave
     /// over. Don't wait for such jobs in a frame, also not with a
     /// [`scope`](JobPool::scope). Where it can't be done, they are normal
-    /// threads.
+    /// threads. For another amount, see [`JobPool::with_start`].
     pub background: bool,
 }
 impl JobPoolConfig {
@@ -100,7 +104,33 @@ impl JobPool {
     /// Starts a threaded pool. With `workers == 0`, jobs are executed only by
     /// [`Self::run_next`]/[`Self::run_all`] on the caller thread.
     pub fn new(config: JobPoolConfig) -> Result<Self, JobError> {
-        Self::start(config, None)
+        Self::start(config, None, None)
+    }
+    /// Like [`Self::new`], and each new worker calls `start` once before its
+    /// first job, with its number from 0. That is the place for
+    /// [`lower_this_thread`], or for what only your operating system has. A
+    /// [`background`](JobPoolConfig::background) pool is lowered before that.
+    ///
+    /// The pool doesn't wait for it. If it panics, the worker goes on with its
+    /// jobs. A pool without workers never calls it, and neither does a thread
+    /// that helps in a [`scope`](Self::scope).
+    ///
+    /// ```
+    /// use quasar_jobs::{JobPool, JobPoolConfig, lower_this_thread};
+    ///
+    /// let config = JobPoolConfig::new(2, 64).name("far-terrain");
+    /// let pool = JobPool::with_start(config, |worker| {
+    ///     if let Err(error) = lower_this_thread(12) {
+    ///         eprintln!("worker {worker} stays a normal thread: {error}");
+    ///     }
+    /// })?;
+    /// # Ok::<(), quasar_jobs::JobError>(())
+    /// ```
+    pub fn with_start(
+        config: JobPoolConfig,
+        start: impl Fn(usize) + Send + Sync + 'static,
+    ) -> Result<Self, JobError> {
+        Self::start(config, None, Some(Arc::new(start)))
     }
     /// Deterministic single-threaded pool for headless tests and diagnostics.
     pub fn manual() -> Self {
@@ -111,12 +141,13 @@ impl JobPool {
         config: JobPoolConfig,
         diagnostics: Diagnostics,
     ) -> Result<Self, JobError> {
-        Self::start(config, Some(diagnostics))
+        Self::start(config, Some(diagnostics), None)
     }
     fn start(
         config: JobPoolConfig,
         #[cfg(feature = "diagnostics")] diagnostics: Option<Diagnostics>,
         #[cfg(not(feature = "diagnostics"))] _diagnostics: Option<()>,
+        start: Option<Start>,
     ) -> Result<Self, JobError> {
         if config.max_outstanding == 0 {
             return Err(JobError::invalid_config(
@@ -139,9 +170,15 @@ impl JobPool {
             if let Some(bytes) = config.stack_size {
                 builder = builder.stack_size(bytes);
             }
+            let start = start.clone();
             let run = move || {
                 if config.background {
-                    lower_this_thread();
+                    // Where it can't be done, it is a normal thread.
+                    let _ = lower_this_thread(BACKGROUND);
+                }
+                if let Some(start) = start {
+                    // Without this worker, jobs could wait forever.
+                    let _ = catch_unwind(AssertUnwindSafe(|| start(index)));
                 }
                 worker_loop(worker_inner);
             };

@@ -115,6 +115,23 @@ same reason, keep `EngineJobs` a normal pool. In a component game, put the
 second pool into a resource of your own. This works on Linux, Windows and macOS; elsewhere the
 threads are normal ones.
 
+`with_start` lets each worker run a function of yours before its first job. Use it to lower the
+threads by another amount, from 0 to 19, or for a setting that only one system has:
+
+```rust
+use quasar_jobs::{JobPool, JobPoolConfig, lower_this_thread};
+
+let config = JobPoolConfig::new(2, 256).name("far-terrain");
+let pool = JobPool::with_start(config, |worker| {
+    if let Err(error) = lower_this_thread(4) {
+        eprintln!("worker {worker} stays a normal thread: {error}");
+    }
+})?;
+```
+
+On Linux the number is the niceness; Windows and macOS only have a few steps and take the nearest.
+A thread can't be raised again, so don't call it in a job.
+
 ## Splitting work within a frame
 
 `scope` runs several functions on the pool and waits for all of them. They can borrow local

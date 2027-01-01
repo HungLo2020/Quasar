@@ -1,4 +1,6 @@
-use quasar_jobs::{JobError, JobErrorKind, JobPool, JobPoolConfig, JobPriority, JobStatus};
+use quasar_jobs::{
+    JobError, JobErrorKind, JobPool, JobPoolConfig, JobPriority, JobStatus, lower_this_thread,
+};
 use std::{
     error::Error,
     fmt, io,
@@ -815,22 +817,76 @@ fn a_pool_has_the_stack_and_the_name_it_was_given() {
 
 /// Linux tells how a thread is ranked: 0 is normal, and more comes later.
 #[cfg(target_os = "linux")]
+fn rank() -> i64 {
+    let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap();
+    // The 19th field. The second is a name in brackets.
+    let (_, rest) = stat.rsplit_once(')').unwrap();
+    rest.split_whitespace().nth(16).unwrap().parse().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+fn ranks(pool: &JobPool) -> [i64; 8] {
+    let jobs = [(); 8].map(|()| pool.spawn(|_| Ok::<_, JobError>(rank())).unwrap());
+    jobs.map(|job| job.wait().unwrap())
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn only_the_workers_of_a_background_pool_come_after_other_threads() {
-    fn rank() -> i64 {
-        let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap();
-        // The 19th field. The second is a name in brackets.
-        let (_, rest) = stat.rsplit_once(')').unwrap();
-        rest.split_whitespace().nth(16).unwrap().parse().unwrap()
-    }
     let own = rank();
-    let ranks = |config| {
-        let pool = JobPool::new(config).unwrap();
-        let jobs = [(); 8].map(|()| pool.spawn(|_| Ok::<_, JobError>(rank())).unwrap());
-        jobs.map(|job| job.wait().unwrap() - own)
-    };
     let config = JobPoolConfig::new(2, 16);
-    assert_eq!(ranks(config.background(true)), [10.min(19 - own); 8]);
-    assert_eq!(ranks(config), [0; 8]);
+    let pool = JobPool::new(config.background(true)).unwrap();
+    assert_eq!(ranks(&pool), [own.max(10); 8]);
+    assert_eq!(ranks(&JobPool::new(config).unwrap()), [own; 8]);
     assert_eq!(rank(), own);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn workers_can_be_lowered_by_as_much_as_a_game_wants() {
+    let own = rank();
+    let config = JobPoolConfig::new(2, 16);
+    for by in [0, 1, 12, 19, 20] {
+        let start = move |_| assert_eq!(lower_this_thread(by).is_ok(), by < 20);
+        let pool = JobPool::with_start(config, start).unwrap();
+        let expected = if by < 20 { own.max(by.into()) } else { own };
+        assert_eq!(ranks(&pool), [expected; 8], "{by}");
+        // A scope borrows the calling thread, which stays as it is.
+        let scoped = pool.scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| ());
+            }
+        });
+        scoped.unwrap();
+        assert_eq!(rank(), own);
+    }
+}
+
+#[test]
+fn each_worker_starts_once_before_its_first_job() {
+    use std::cell::Cell;
+    thread_local!(static STARTED: Cell<usize> = const { Cell::new(0) });
+    let (sender, started) = mpsc::channel();
+    let pool = JobPool::with_start(JobPoolConfig::new(3, 64), move |worker| {
+        STARTED.set(STARTED.get() + 1);
+        sender.send(worker).unwrap();
+        // A start that fails takes no worker away.
+        assert!(worker != 1, "on purpose");
+    })
+    .unwrap();
+    let jobs: Vec<_> = (0..32)
+        .map(|_| pool.spawn(|_| Ok::<_, JobError>(STARTED.get())).unwrap())
+        .collect();
+    for job in jobs {
+        assert_eq!(job.wait().unwrap(), 1);
+    }
+    pool.shutdown().unwrap();
+    let mut started: Vec<usize> = started.iter().collect();
+    started.sort_unstable();
+    assert_eq!(started, [0, 1, 2]);
+
+    let manual = JobPool::with_start(JobPoolConfig::manual(), |_| panic!("no worker")).unwrap();
+    let job = manual.spawn(|_| Ok::<_, JobError>(STARTED.get())).unwrap();
+    manual.run_all();
+    assert_eq!(job.wait().unwrap(), 0);
 }
