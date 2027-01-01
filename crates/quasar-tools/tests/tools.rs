@@ -87,7 +87,9 @@ fn a_web_request_runs_nothing() {
     let address = remote.listen("127.0.0.1:0").unwrap();
     let mut stream = TcpStream::connect(address).unwrap();
     let body = r#"{"cmd":"quit"}"#;
-    write!(stream, "POST / HTTP/1.1\r\nHost: x\r\n\r\n{body}\n").unwrap();
+    // In one piece: the connection ends after the first line.
+    let request = format!("POST / HTTP/1.1\r\nHost: x\r\n\r\n{body}\n");
+    stream.write_all(request.as_bytes()).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
