@@ -251,6 +251,29 @@ fn what_rests_costs_nothing_until_something_changes() {
 }
 
 #[test]
+fn a_ship_sleeps_while_its_engines_push() {
+    for share in [Vec3::new(0.1, 0.8, 0.0), Vec3::new(0.0, 0.3, -0.2)] {
+        let mut game = space();
+        let ground = game.ground();
+        let ship = game.ship(IVec3::new(9, 4, 5), Transform::from_xyz(0.0, 0.5, 0.0));
+        game.app.run_ticks(1);
+        let weight = game.body(ship).mass() * 9.81;
+        game.app.world_mut().entity_mut(ship).insert(Force {
+            push: share * weight,
+            turn: Vec3::new(0.0, 0.0, 0.2) * weight,
+        });
+        game.app.run_ticks(100);
+        assert!(game.sleeps(ship));
+        let before = game.at(ship);
+        // The ground below it goes.
+        let (from, to) = (IVec3::new(-4, -6, -4), IVec3::new(14, -1, 10));
+        game.blocks(ground).fill(from, to, "air").unwrap();
+        game.app.run_ticks(20);
+        assert!(game.at(ship).y < before.y - 0.5, "{}", game.at(ship));
+    }
+}
+
+#[test]
 fn a_ship_cut_in_two_goes_on_as_two() {
     let mut game = no_gravity();
     let start = Transform::from_xyz(3.0, 5.0, -2.0).with_rotation(Quat::from_rotation_y(0.4));

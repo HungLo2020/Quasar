@@ -97,6 +97,118 @@ fn a_body_can_become_heavier() {
     });
 }
 
+/// Whether nothing of it is worked out any more.
+fn sleeps(app: &App, e: Entity) -> bool {
+    let physics = app.world().resource::<Physics>();
+    let id = u128::from(e.to_bits());
+    match physics.dim3() {
+        Some(deep) => {
+            let mut bodies = deep.raw().bodies.iter();
+            bodies.any(|(_, b)| b.user_data == id && b.is_sleeping())
+        }
+        None => {
+            let mut bodies = physics.dim2().unwrap().raw().bodies.iter();
+            bodies.any(|(_, b)| b.user_data == id && b.is_sleeping())
+        }
+    }
+}
+
+#[test]
+fn a_steady_force_lets_a_body_sleep() {
+    both(|mut app, d| {
+        floor(&mut app);
+        let weight = -app.world().resource::<PhysicsSettings>().gravity * 2.0;
+        let body = Body {
+            mass: 2.0,
+            ..Body::default()
+        };
+        let mut spawn = |x: f32, y: f32, push: Vec3| {
+            let force = Force {
+                push,
+                turn: Vec3::ZERO,
+            };
+            let thing = (body, Collider::cuboid(1.0, 1.0, 1.0), force, at(x, y, 0.0));
+            app.world_mut().spawn(thing).id()
+        };
+        let hovers = spawn(-4.0, 5.0, weight);
+        let heavy = spawn(0.0, 0.5, weight * 0.9);
+        let leans = spawn(4.0, 0.5, v(1.0, 0.0, 0.0));
+        let all = [hovers, heavy, leans];
+        ticks(&mut app, 60);
+        assert_eq!(all.map(|e| sleeps(&app, e)), [true; 3], "{d}");
+
+        // A ten-thousandth more is as good as the same.
+        for e in all {
+            app.world_mut().get_mut::<Force>(e).unwrap().push *= 1.0001;
+        }
+        ticks(&mut app, 2);
+        assert_eq!(all.map(|e| sleeps(&app, e)), [true; 3], "{d}");
+        // A little more each tick adds up.
+        for _ in 0..200 {
+            app.world_mut().get_mut::<Force>(heavy).unwrap().push *= 1.001;
+            ticks(&mut app, 1);
+        }
+        assert!(place(&app, heavy).y > 1.0, "{d}: {}", place(&app, heavy));
+
+        app.world_mut().get_mut::<Force>(leans).unwrap().push.x = 30.0;
+        app.world_mut().entity_mut(hovers).remove::<Force>();
+        ticks(&mut app, 20);
+        assert!(place(&app, leans).x > 5.0, "{d}: {}", place(&app, leans));
+        assert!(place(&app, hovers).y < 2.0, "{d}: {}", place(&app, hovers));
+    });
+}
+
+#[test]
+fn what_held_a_body_still_can_change() {
+    both(|mut app, d| {
+        let gravity = app.world().resource::<PhysicsSettings>().gravity;
+        let mut spawn = |x: f32| {
+            let body = Body {
+                mass: 2.0,
+                ..Body::default()
+            };
+            let force = Force {
+                push: gravity * -2.0,
+                turn: Vec3::ZERO,
+            };
+            let thing = (body, Collider::sphere(0.5), force, at(x, 0.0, 0.0));
+            app.world_mut().spawn(thing).id()
+        };
+        let (lighter, other) = (spawn(0.0), spawn(5.0));
+        ticks(&mut app, 60);
+        assert!(sleeps(&app, lighter) && sleeps(&app, other), "{d}");
+        app.world_mut().get_mut::<Body>(lighter).unwrap().mass = 1.0;
+        ticks(&mut app, 20);
+        assert!(place(&app, lighter).y > 1.0, "{d}");
+        assert!(sleeps(&app, other), "{d}");
+        app.world_mut().resource_mut::<PhysicsSettings>().gravity = Vec3::ZERO;
+        ticks(&mut app, 20);
+        assert!(place(&app, other).y > 1.0, "{d}");
+    });
+}
+
+#[test]
+fn a_weak_force_goes_on_speeding_a_body_up() {
+    both(|mut app, d| {
+        app.world_mut().resource_mut::<PhysicsSettings>().gravity = Vec3::ZERO;
+        let force = Force {
+            push: v(0.002, 0.0, 0.0),
+            turn: v(0.0, 0.0, 0.0004),
+        };
+        let body = Body {
+            mass: 1.0,
+            turn_drag: 0.0,
+            ..Body::default()
+        };
+        let thing = (body, Collider::sphere(0.5), force, Transform::IDENTITY);
+        let thing = app.world_mut().spawn(thing).id();
+        ticks(&mut app, 200);
+        let velocity = get::<Velocity>(&app, thing);
+        near(velocity.linear.x, 0.02, 0.001, d);
+        assert!(velocity.angular.z > 1.0, "{d}: {velocity:?}");
+    });
+}
+
 #[test]
 fn velocity_force_mass_and_locks_steer_a_body() {
     both(|mut app, d| {

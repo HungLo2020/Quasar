@@ -66,8 +66,9 @@ Colliders on child entities become part of the parent's body.
 | `static` | Nothing |
 
 To push a dynamic body once, change its `Velocity`. To push it continuously,
-add a `Force`; it applies every tick until you remove it. Set `fast` on bullets
-and other small, quick bodies so they don't tunnel through walls.
+add a `Force`; it applies every tick until you remove it. A body that stays still
+under a steady force falls asleep and costs nothing until the force changes. Set
+`fast` on bullets and other small, quick bodies so they don't tunnel through walls.
 
 `Body` and `Collider` have more fields (mass, drag, friction, locked axes); see
 [`physics.rs`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-components/src/physics.rs).

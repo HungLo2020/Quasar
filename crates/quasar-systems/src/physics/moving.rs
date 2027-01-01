@@ -76,8 +76,23 @@ impl Simulation {
                     body.reset_torques(false);
                 }
                 if pushed {
-                    body.add_force(vector(force.push), true);
-                    body.add_torque(torque(force.turn), true);
+                    let mass = body.mass();
+                    let push = if mass > 0.0 { force.push / mass } else { Vec3::ZERO };
+                    let inertia = body.mass_properties().effective_world_inv_inertia;
+                    let now = Steady {
+                        push: push + gravity * body.gravity_scale(),
+                        turn: turning_degrees(inertia * torque(force.turn)).map(f32::to_radians),
+                        velocity,
+                    };
+                    // What a steady push holds still may fall asleep.
+                    let wake = entry.steady.is_none_or(|before| !before.is_like(&now));
+                    if wake {
+                        entry.steady = Some(now);
+                    }
+                    body.add_force(vector(force.push), wake);
+                    body.add_torque(torque(force.turn), wake);
+                } else if entry.steady.take().is_some() {
+                    body.wake_up(true);
                 }
                 if lift > 0.0 || drag > 0.0 {
                     let mass = body.mass();
@@ -94,7 +109,9 @@ impl Simulation {
                     let spin = body.angvel() * -drag * dt;
                     body.set_angvel(body.angvel() + spin, wake);
                 }
-                entry.lift = lift;
+                if (lift - entry.lift).abs() > 1e-3 || lift == 0.0 {
+                    entry.lift = lift;
+                }
                 entry.forced = pushed || lift > 0.0 || drag > 0.0;
                 continue;
             }

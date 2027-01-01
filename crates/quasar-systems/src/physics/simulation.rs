@@ -45,10 +45,35 @@ struct BodyEntry {
     character: bool,
     asleep: bool,
     forced: bool,
-    /// How much a liquid lifted it in the last tick.
+    /// What its [`Force`] did when that last woke it. `None` without one.
+    steady: Option<Steady>,
+    /// How much a liquid lifted it when that last woke it.
     lift: f32,
     /// The weight it was given when it was last weighed.
     mass: f32,
+}
+
+/// What keeps a body with a [`Force`] as it is: as long as none of it
+/// changes, the body may fall asleep.
+#[derive(Clone, Copy)]
+struct Steady {
+    /// The acceleration by the push and the gravity together, and by the turn
+    /// in radians.
+    push: Vec3,
+    turn: Vec3,
+    /// How fast it was. One that gets faster, however slowly, must not stop.
+    velocity: Velocity,
+}
+
+impl Steady {
+    /// Whether that is as good as the same. The pushes of an engine that
+    /// holds its place may differ a little, by a thousandth of a weight.
+    fn is_like(&self, other: &Self) -> bool {
+        self.push.abs_diff_eq(other.push, 0.01)
+            && self.turn.abs_diff_eq(other.turn, 0.01)
+            && self.velocity.linear.abs_diff_eq(other.velocity.linear, 0.0005)
+            && self.velocity.angular.abs_diff_eq(other.velocity.angular, 0.05)
+    }
 }
 
 /// Everything a collider's shape follows from.
