@@ -536,10 +536,65 @@ impl BlockSource for Half {
     }
 }
 
-/// An arm of a ship that turns beside chunks that are not loaded, but never
-/// reaches them.
+/// What flies towards chunks that are not loaded yet waits at their edge, and
+/// then goes on as fast as before.
 #[test]
-fn a_part_that_only_comes_near_what_is_not_loaded_goes_on() {
+fn a_plane_waits_for_the_land_ahead_and_keeps_its_speed() {
+    for (speed, fast) in [(48.0, true), (48.0, false), (5.0, true)] {
+        let ground = Arc::new(Half(AtomicI32::new(2)));
+        let mut game = own(ground.clone());
+        let world = game.app.world_mut();
+        world.resource_mut::<PhysicsSettings>().gravity = Vec3::ZERO;
+        let body = Body {
+            fast,
+            ..Body::default()
+        };
+        let at = Transform::from_xyz(20.0 - speed * 0.25, 20.3, 0.0);
+        let plane = world
+            .spawn((VoxelWorld::grid("blocks.toml"), body, at))
+            .id();
+        // Something tied to it waits with it.
+        let tail = (
+            Transform::from_xyz(-1.0, 3.0, 2.0),
+            Collider::cuboid(1.0, 1.0, 1.0),
+            Body::default(),
+            Joint::default(),
+            ChildOf(plane),
+        );
+        let tail = world.spawn(tail).id();
+        load_now(world);
+        let mut blocks = world.get_mut::<Voxels>(plane).unwrap();
+        let wings = IVec3::new(6, 0, 9);
+        blocks.fill(IVec3::ZERO, wings, "stone").unwrap();
+        game.app.run_ticks(2);
+        for e in [plane, tail] {
+            let mut velocity = game.app.world_mut().get_mut::<Velocity>(e).unwrap();
+            velocity.linear = Vec3::X * speed;
+        }
+        game.app.run_ticks(40);
+        let front = game.at(plane).x + 7.0;
+        assert!(
+            (32.0 - speed * 0.05 - 0.1..32.05).contains(&front),
+            "{front}"
+        );
+        ground.0.store(6, Ordering::Relaxed);
+        let world = game.app.world_mut();
+        let blocks = world.get::<SolidBlocks>(game.world).unwrap();
+        for (x, y, z) in
+            (2..6).flat_map(|x| (-2..6).flat_map(move |y| (-2..4).map(move |z| (x, y, z))))
+        {
+            blocks.changed(IVec3::new(x, y, z));
+        }
+        game.app.run_ticks(10);
+        let now = game.at(plane);
+        near(now.x + 7.0, front + speed * 0.5, speed * 0.06);
+        near(now.y, 20.3, 0.05);
+    }
+}
+
+/// A ship with an arm 6 long that turns towards the end of the loaded ground,
+/// and the degrees it has turned.
+fn turning_arm(x: f32) -> (Game, Entity, impl Fn(&Game) -> f32) {
     let mut game = own(Arc::new(Half(AtomicI32::new(2))));
     let world = game.app.world_mut();
     world.resource_mut::<PhysicsSettings>().gravity = Vec3::ZERO;
@@ -547,8 +602,7 @@ fn a_part_that_only_comes_near_what_is_not_loaded_goes_on() {
         let at = Transform::from_translation(at);
         (VoxelWorld::grid("blocks.toml"), Body::default(), at)
     };
-    // The ground ends at 32, and the arm is 6 long.
-    let ship = world.spawn(grid(Vec3::new(15.0, 20.0, 0.0))).id();
+    let ship = world.spawn(grid(Vec3::new(x, 20.0, 0.0))).id();
     let hinge = Joint {
         joint: JointKind::Hinge {
             axis: [0.0, 0.0, -1.0],
@@ -565,11 +619,19 @@ fn a_part_that_only_comes_near_what_is_not_loaded_goes_on() {
         let mut blocks = world.get_mut::<Voxels>(e).unwrap();
         blocks.fill(IVec3::ZERO, to, "stone").unwrap();
     }
-    let angle = |game: &Game| {
+    let angle = move |game: &Game| {
         let turn = game.app.world().get::<Transform>(arm).unwrap().rotation;
         let way = turn * Vec3::Y;
         way.x.atan2(way.y).to_degrees()
     };
+    (game, arm, angle)
+}
+
+/// An arm of a ship that turns beside chunks that are not loaded, but never
+/// reaches them: the ground ends at 32.
+#[test]
+fn a_part_that_only_comes_near_what_is_not_loaded_goes_on() {
+    let (mut game, _, angle) = turning_arm(15.0);
     let mut last = 0.0;
     for tick in 0..30 {
         game.app.run_ticks(1);
@@ -577,6 +639,20 @@ fn a_part_that_only_comes_near_what_is_not_loaded_goes_on() {
         assert!(tick < 3 || now > last + 2.0, "it stops at {now}");
         last = now;
     }
+}
+
+/// It bumps into them, which must not hold the ship for good.
+#[test]
+fn a_part_that_turns_into_what_is_not_loaded_can_turn_back() {
+    let (mut game, arm, angle) = turning_arm(18.0);
+    game.app.run_ticks(40);
+    let furthest = angle(&game);
+    assert!(furthest > 20.0, "{furthest}");
+    let mut joint = game.app.world_mut().get_mut::<Joint>(arm).unwrap();
+    joint.motor_speed = -90.0;
+    game.app.run_ticks(15);
+    let back = angle(&game);
+    assert!(back < furthest - 20.0, "{furthest} {back}");
 }
 
 /// A ship over chunks that are not loaded was inside walls: it got pushed

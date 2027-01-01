@@ -59,6 +59,13 @@ pub struct Mover<K> {
     /// The body itself, if the blocks it is made of should be looked at where
     /// the box around it isn't exact enough.
     pub body: Option<rapier::dynamics::RigidBodyHandle>,
+    /// The box around it counts as well, because not all of it is colliders,
+    /// such as wheels.
+    pub is_box: bool,
+    /// Where it travels in the next step. If that leads into ground that isn't
+    /// loaded, it waits and keeps its speed. With zero it bumps into the edge
+    /// of that ground.
+    pub way: Vector,
     pub center: Vector,
     /// The box around it, where it is now.
     pub min: Vector,

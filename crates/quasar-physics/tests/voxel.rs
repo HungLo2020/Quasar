@@ -50,6 +50,8 @@ fn mover(at: Vec3) -> Mover<u32> {
     Mover {
         id: 7,
         body: None,
+        is_box: false,
+        way: Vec3::ZERO,
         center: at,
         min: at - Vec3::ONE,
         max: at + Vec3::ONE,
@@ -529,6 +531,8 @@ fn what_is_partly_over_missing_chunks_is_held() {
         let mover = Mover {
             id: 1,
             body: None,
+            is_box: false,
+            way: Vec3::ZERO,
             center: (min + max) / 2.0,
             min,
             max,
@@ -589,6 +593,8 @@ fn missing_chunks_hold_actual_voxels_not_their_padded_bounds() {
         let mover = Mover {
             id: 7,
             body: with_body.then_some(body),
+            is_box: false,
+            way: Vec3::ZERO,
             center: start,
             min: padded.mins,
             max: padded.maxs,
