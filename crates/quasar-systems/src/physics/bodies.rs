@@ -44,6 +44,7 @@ impl Simulation {
                 character,
                 asleep: false,
                 forced: false,
+                steady: None,
                 lift: 0.0,
                 mass: 0.0,
             }

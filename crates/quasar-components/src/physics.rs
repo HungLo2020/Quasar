@@ -118,6 +118,10 @@ pub struct Velocity {
 
 /// Pushes a dynamic [`Body`] every tick until it is changed or removed
 /// (engines, wind). For one push, change its [`Velocity`].
+///
+/// A body that the same push holds still falls asleep like any other. It
+/// wakes when the push, its weight or the gravity changes by more than about
+/// a thousandth of its weight.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Force {
