@@ -314,6 +314,7 @@ fn worlds_can_be_turned_moved_and_not_solid() {
     assert_eq!(game.physics().within(Vec3::ZERO, 10.0), []);
 }
 
+#[cfg(feature = "vehicles")]
 #[test]
 fn a_car_drives_over_blocks_and_up_steps() {
     use quasar_components::vehicle::*;
