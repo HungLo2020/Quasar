@@ -165,6 +165,63 @@ fn mounts_use_the_longest_prefix_and_file_sources_stay_inside_root() {
     }
 }
 
+#[test]
+fn a_new_mount_hides_cached_files_it_does_not_provide() {
+    let mut base = MemorySource::new("base");
+    for (path, bytes) in [
+        ("packs/hero.txt", b"hero".as_slice()),
+        ("child.txt", b"child".as_slice()),
+        ("root.txt", b"root".as_slice()),
+    ] {
+        base.insert(path, bytes.to_vec()).unwrap();
+    }
+    let mut server = AssetServer::new();
+    server
+        .register(BytesLoader)
+        .register(loader(&["packs/hero.txt"]));
+    server.mount("", Arc::new(base)).unwrap();
+    let old = server.load::<BytesLoader>("packs/hero.txt").unwrap();
+    let child = server.load::<FixtureLoader>("child.txt").unwrap();
+    let root = server.load::<BytesLoader>("root.txt").unwrap();
+    let revision = server.revision();
+    let mut overlay = MemorySource::new("overlay");
+    overlay.insert("other.txt", b"other".to_vec()).unwrap();
+    server.mount("packs", Arc::new(overlay)).unwrap();
+
+    // A longer prefix covers the old path even if its source has no such file.
+    assert_eq!(server.revision(), revision + 1);
+    assert!(!server.exists("packs/hero.txt"));
+    assert_eq!(
+        server.read("packs/hero.txt").unwrap_err().kind(),
+        AssetErrorKind::NotFound
+    );
+    assert_eq!(
+        server.load::<BytesLoader>("packs/hero.txt").unwrap_err().kind(),
+        AssetErrorKind::NotFound
+    );
+    assert!(
+        !server.is_cached("child.txt"),
+        "its declared dependency was covered"
+    );
+    assert_eq!(old.as_slice(), b"hero", "old handles remain valid");
+    let hidden_child = server.load::<FixtureLoader>("child.txt").unwrap();
+    assert_ne!(child.id(), hidden_child.id());
+    assert_eq!(root.id(), server.load::<BytesLoader>("root.txt").unwrap().id());
+
+    // Removing the mount restores the old source and drops the child again.
+    assert!(server.unmount("packs"));
+    assert_eq!(server.revision(), revision + 2);
+    assert!(!server.is_cached("child.txt"));
+    let restored = server.load::<BytesLoader>("packs/hero.txt").unwrap();
+    assert_eq!(restored.as_slice(), b"hero");
+    assert_ne!(restored.id(), old.id());
+    assert_ne!(
+        server.load::<FixtureLoader>("child.txt").unwrap().id(),
+        hidden_child.id()
+    );
+    assert_eq!(root.id(), server.load::<BytesLoader>("root.txt").unwrap().id());
+}
+
 #[cfg(feature = "diagnostics")]
 #[test]
 fn asset_loads_emit_structured_diagnostics_without_a_global_logger() {
