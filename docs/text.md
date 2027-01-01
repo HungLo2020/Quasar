@@ -109,8 +109,11 @@ is rasterized once per size. If the text is scaled when it is drawn, `set_densit
 keeps it sharp.
 
 To put pictures of your own rasterizer on the same kind of page, give them to
-`GlyphAtlas::insert` as `RasterGlyph`s. One whose data doesn't fit its size is refused
-with `TextError::InvalidGlyph`.
+`GlyphAtlas::insert` as `RasterGlyph`s. An uncached key must supply exactly one byte
+per mask pixel or four bytes per RGBA pixel; a size/data mismatch returns
+`TextError::InvalidGlyph` before changing a page or entry. A valid bitmap that is
+too large or has no room returns `TextError::AtlasFull`. An already cached key returns
+its existing entry without inspecting the new bitmap.
 
 ## Text in the UI
 

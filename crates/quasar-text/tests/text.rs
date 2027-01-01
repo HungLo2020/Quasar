@@ -319,6 +319,48 @@ fn a_broken_glyph_is_refused_and_changes_nothing() {
     fresh.insert(glyph(8, (0, 5), false, 0)).unwrap();
     let next = glyph(1, (9, 9), true, 9 * 9 * 4);
     assert_eq!(atlas.insert(next.clone()), fresh.insert(next));
+
+    // Validation is still an input error when the atlas has no room.
+    // Any rejected input must leave its occupied page and counters unchanged.
+    let mut full = GlyphAtlas::new(config).unwrap();
+    let fills_page = glyph(9, (62, 62), true, 62 * 62 * 4);
+    let filled = full.insert(fills_page.clone()).unwrap();
+    let waiting = glyph(10, (1, 1), false, 1);
+    assert_eq!(full.insert(waiting.clone()), Err(TextError::AtlasFull));
+    assert!(full.is_full());
+    let full_pixels = full.pages()[0].rgba.clone();
+    let full_version = full.pages()[0].version;
+    let full_bytes = full.bytes();
+    let full_hits = full.cache_hits();
+    refuse(&mut full);
+    let mut bad_waiting = waiting.clone();
+    bad_waiting.data.clear();
+    assert!(matches!(
+        full.insert(bad_waiting),
+        Err(TextError::InvalidGlyph(_))
+    ));
+    assert!(full.is_full());
+    assert_eq!(full.pages().len(), 1);
+    assert_eq!(full.pages()[0].rgba, full_pixels);
+    assert_eq!(full.pages()[0].version, full_version);
+    assert_eq!(
+        (
+            full.entries(),
+            full.rasterized(),
+            full.bytes(),
+            full.cache_hits()
+        ),
+        (1, 1, full_bytes, full_hits)
+    );
+    assert_eq!(full.insert(fills_page).unwrap(), filled);
+
+    // The formerly blocked valid input can be used after a normal clear.
+    full.clear();
+    assert!(!full.is_full());
+    let mut fresh = GlyphAtlas::new(config).unwrap();
+    assert_eq!(full.insert(waiting.clone()), fresh.insert(waiting));
+    assert_eq!(full.pages()[0].rgba, fresh.pages()[0].rgba);
+    assert!(full.pages()[0].version > full_version);
 }
 
 #[test]
