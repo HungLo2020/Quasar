@@ -130,6 +130,9 @@ pub(super) struct Simulation {
 /// How far from a moving origin things still move.
 const ROOM: f32 = 65_536.0;
 
+/// What travels faster waits for ground that isn't loaded yet, in units a
+/// second. Slower things stop at its edge like at a wall.
+const FLIES: f32 = 2.0;
 /// Seconds after which something that came asleep from another level sleeps
 /// again, unless it falls.
 const LOOKS: f32 = 0.5;
@@ -602,6 +605,16 @@ impl Simulation {
         if held.is_empty() || self.joints.is_empty() {
             return;
         }
+        let ties = self.ties();
+        let mut next: Vec<Entity> = held.iter().copied().collect();
+        while let Some(e) = next.pop() {
+            let tied = ties.get(&e).into_iter().flatten();
+            next.extend(tied.copied().filter(|e| held.insert(*e)));
+        }
+    }
+
+    /// What each thing that moves by itself is tied to, if it is.
+    fn ties(&self) -> BTreeMap<Entity, Vec<Entity>> {
         let bodies = &self.world.raw().bodies;
         let dynamic = |handle: RigidBodyHandle| {
             let body = bodies.get(handle).filter(|b| b.is_dynamic())?;
@@ -614,17 +627,46 @@ impl Simulation {
                 ties.entry(b).or_default().push(a);
             }
         }
-        let mut next: Vec<Entity> = held.iter().copied().collect();
-        while let Some(e) = next.pop() {
-            let tied = ties.get(&e).into_iter().flatten();
-            next.extend(tied.copied().filter(|e| held.insert(*e)));
+        ties
+    }
+
+    /// How fast things that are tied together travel as a whole. What only
+    /// turns on a ship goes nowhere.
+    fn drifts(&self) -> BTreeMap<Entity, Vec3> {
+        let mut drifts = BTreeMap::new();
+        if self.joints.is_empty() {
+            return drifts;
         }
+        let ties = self.ties();
+        let bodies = &self.world.raw().bodies;
+        for first in ties.keys() {
+            if drifts.contains_key(first) {
+                continue;
+            }
+            let mut group = BTreeSet::from([*first]);
+            let mut next = vec![*first];
+            while let Some(e) = next.pop() {
+                let tied = ties.get(&e).into_iter().flatten().copied();
+                next.extend(tied.filter(|e| group.insert(*e)));
+            }
+            let (mut pull, mut mass) = (Vec3::ZERO, 0.0);
+            for e in &group {
+                if let Some(body) = self.bodies.get(e).and_then(|b| bodies.get(b.handle)) {
+                    pull += vec3(body.linvel()) * body.mass();
+                    mass += body.mass();
+                }
+            }
+            let speed = if mass > 0.0 { pull / mass } else { Vec3::ZERO };
+            drifts.extend(group.into_iter().map(|e| (e, speed)));
+        }
+        drifts
     }
 
     /// What moves, and where it can be after the next tick.
     fn movers(&self, world: &World, gravity: Vec3, dt: f32, lands: bool) -> Vec<Mover> {
         let raw = self.world.raw();
         let mut movers = Vec::new();
+        let drifts = self.drifts();
         for (e, entry) in &self.bodies {
             if entry.kind == BodyKind::Static {
                 continue;
@@ -637,10 +679,27 @@ impl Simulation {
             if asleep && !lands && self.blocks.knows(*e) {
                 let (center, min, max) = (entry.place.at, entry.place.at, entry.place.at);
                 let reach = Vec3::ZERO;
-                let body = (self.vehicles.reach(*e) <= 0.0).then_some(entry.handle);
-                movers.push(Mover { id: *e, body, center, min, max, reach, asleep });
+                let is_box = self.vehicles.reach(*e) > 0.0;
+                let (body, way) = (Some(entry.handle), Vec3::ZERO);
+                movers.push(Mover {
+                    id: *e,
+                    body,
+                    is_box,
+                    way,
+                    center,
+                    min,
+                    max,
+                    reach,
+                    asleep,
+                });
                 continue;
             }
+            let travels = match drifts.get(e) {
+                Some(speed) => *speed,
+                None => vec3(body.linvel()),
+            };
+            let flies = entry.kind == BodyKind::Dynamic && !asleep && travels.length() > FLIES;
+            let way = if flies { travels * dt } else { Vec3::ZERO };
             let mut speed = set.linear.abs().max(vec3(body.linvel()).abs());
             if let (true, Some(c)) = (entry.character, world.get::<Character>(*e)) {
                 let rise = world.get::<CharacterState>(*e).map_or(0.0, |s| s.rise);
@@ -663,8 +722,9 @@ impl Simulation {
             max = max.max(entry.place.at + wheels);
             movers.push(Mover {
                 id: *e,
-                // Wheels aren't part of it, so the box around all counts.
-                body: (!has_wheels).then_some(entry.handle),
+                body: Some(entry.handle),
+                is_box: has_wheels,
+                way,
                 center: entry.place.at,
                 min,
                 max,

@@ -23,6 +23,8 @@ const LINGER: u32 = 120;
 const SPREAD: usize = 16;
 /// Colliders are made this many cells ahead of what moves.
 const AHEAD: f32 = 2.0;
+/// What is less deep in a chunk only touches it, in cells.
+const TOUCHING: f32 = 0.05;
 /// Nothing is given ground further from its middle, in chunks.
 const FARTHEST: i32 = 16;
 /// Searches in blocks that a game keeps itself go this far, in chunks.
@@ -65,9 +67,10 @@ const WHOLE: [[Vec3; 2]; 1] = [[Vec3::ZERO, Vec3::ONE]];
 pub trait BlockSource: Send + Sync {
     /// The chunks that there are upwards, loaded or not.
     fn layers(&self) -> Range<i32>;
-    /// Whether the blocks of a chunk are there. What moves stops at the edge
-    /// of those that are not, and what reaches into one waits until it is
-    /// there: a ship is held as long as a part of it does. Say yes for chunks
+    /// Whether the blocks of a chunk are there. What flies towards one that is
+    /// not waits at its edge and then goes on as fast; what is slow stops
+    /// there like at a wall. What reaches into one waits too: a ship is held as
+    /// long as a part of it does. Say yes for chunks
     /// that never come, such as those past the end of the world, and
     /// [`Solid::OPEN`] or [`Solid::FULL`] for what is in them. Asked often.
     fn is_loaded(&self, chunk: IVec3) -> bool;
@@ -336,31 +339,51 @@ impl VoxelMass {
     }
 }
 
-/// Whether any piece of a body is more than a cell deep in a chunk that is
-/// missing. The box around all of it may say so when nothing is there: it has
-/// empty corners, and Parry makes it larger than the blocks.
-fn is_in(
-    world: &RapierWorld,
-    body: &RigidBody,
-    (place, base, scale): (Pose, IVec3, Vec3),
+/// How much of a body is in chunks that are missing.
+struct Reaching<'a> {
+    world: &'a RapierWorld,
+    body: &'a RigidBody,
+    /// The place, the base and the scale of the grid.
+    frame: (Pose, IVec3, Vec3),
+    /// The body is looked at where it is after this way.
+    way: Vec3,
+    /// So many cells deep don't count.
+    deep: f32,
+}
+
+/// The chunks out of `range` that are missing and have a piece of a body in
+/// them, more than some cells deep. The box around all of it may say so when
+/// nothing is there: it has empty corners, and Parry makes it larger than the
+/// blocks. Each can come several times.
+fn reached<'a>(
+    body: Reaching<'a>,
     [first, last]: [IVec3; 2],
-    missing: impl Fn(IVec3) -> bool,
-) -> bool {
-    // The part of a chunk that is more than a cell deep. Where the next one is
-    // missing too, it goes on.
-    let core = |at: IVec3| {
+    missing: impl Fn(IVec3) -> bool + Copy + 'a,
+) -> impl Iterator<Item = IVec3> + 'a {
+    let Reaching {
+        world,
+        body,
+        frame: (place, base, scale),
+        way,
+        deep,
+    } = body;
+    // The part of a chunk that is deep enough. Where the next one is missing
+    // too, it goes on.
+    let core = move |at: IVec3| {
         let side = |way: i32| {
             let way = [IVec3::X, IVec3::Y, IVec3::Z].map(|axis| missing(at + axis * way));
-            Vec3::from(way.map(|goes_on| if goes_on { 0.0 } else { 1.0 + 1e-3 }))
+            Vec3::from(way.map(|goes_on| if goes_on { 0.0 } else { deep }))
         };
         let corner = (at * EDGE - base).as_vec3();
         let (from, to) = (corner + side(-1), corner + EDGE as f32 - side(1));
         let middle = Pose::from_translation((from + to) / 2.0 * scale);
-        (middle.inverse(), Cuboid::new((to - from) / 2.0 * scale))
+        (at, middle.inverse(), Cuboid::new((to - from) / 2.0 * scale))
     };
+    let back = place.inverse();
     let own = body.colliders().iter();
-    own.filter_map(|h| world.colliders.get(*h)).any(|collider| {
-        let from = place.inverse() * *collider.position();
+    let own = own.filter_map(|h| world.colliders.get(*h));
+    own.flat_map(move |collider| {
+        let from = back * Pose::from_translation(way) * *collider.position();
         let around = collider.shape().compute_aabb(&from);
         let [lo, hi] = [around.mins, around.maxs].map(|v| {
             let cell = base + (v / scale).floor().as_ivec3();
@@ -368,15 +391,17 @@ fn is_in(
         });
         let chunks = chunks_in(lo.max(first), hi.min(last)).map(IVec3::from);
         let gone = chunks.filter(|at| missing(*at)).map(core);
-        let gone: Vec<(Pose, Cuboid)> = gone.collect();
-        if gone.is_empty() {
-            return false;
-        }
-        pieces_of(collider).iter().any(|piece| {
-            let pose = from * piece.pose();
-            let piece = Cuboid::new(piece.half);
-            let mut gone = gone.iter();
-            gone.any(|(to, core)| intersection_test_cuboid_cuboid(&(*to * pose), core, &piece))
+        let gone: Vec<(IVec3, Pose, Cuboid)> = gone.collect();
+        let pieces = match gone.is_empty() {
+            true => Vec::new(),
+            false => pieces_of(collider),
+        };
+        gone.into_iter().filter_map(move |(at, to, core)| {
+            let is_in = pieces.iter().any(|piece| {
+                let pose = to * from * piece.pose();
+                intersection_test_cuboid_cuboid(&pose, &core, &Cuboid::new(piece.half))
+            });
+            is_in.then_some(at)
         })
     })
 }
@@ -1065,7 +1090,8 @@ impl<K: Copy + Ord> VoxelGrid<K> {
     /// Works out which chunks of ground the movers need. All of them have to
     /// be there each time. One that is in a chunk that is not loaded, with its
     /// middle or by more than a cell, is held. Without a
-    /// [`body`](Mover::body), the box around it counts. Adds to `found`. `layers` are
+    /// [`body`](Mover::body), the box around it counts. So is one whose
+    /// [`way`](Mover::way) leads into such a chunk. Adds to `found`. `layers` are
     /// the chunks upwards that the world has, and `missing` says which of them
     /// are not loaded.
     pub fn follow(
@@ -1082,20 +1108,72 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         let frame = (self.place, self.base, self.scale);
         // Above and below the world there is nothing to wait for.
         let missing = |at: IVec3| layers.contains(&at.y) && missing(at);
+        let missing = &missing;
+        let center_of = |mover: &Mover<K>| {
+            let center = inside.transform_point3(mover.center).floor().as_ivec3();
+            split(frame.1 + center).0
+        };
+        // Whether it gets into one that it isn't in yet.
+        let flies_in = |mover: &Mover<K>, claim: &Claim| {
+            // What falls onto the world from above lands on it.
+            let is_outside = !layers.contains(&center_of(mover).y);
+            let all = [claim.first, claim.last];
+            if mover.way == Vec3::ZERO
+                || is_outside
+                || !chunks_in(all[0], all[1]).any(|at| missing(at.into()))
+            {
+                return false;
+            }
+            let Some(body) = mover.body.and_then(|b| world.bodies.get(b)) else {
+                return false;
+            };
+            let after = |part: f32| {
+                let way = mover.way * part;
+                let deep = TOUCHING;
+                let body = Reaching {
+                    world,
+                    body,
+                    frame,
+                    way,
+                    deep,
+                };
+                reached(body, all, missing)
+            };
+            let then: BTreeSet<[i32; 3]> = [0.5, 1.0]
+                .into_iter()
+                .flat_map(|part| after(part).map(|at| at.to_array()))
+                .collect();
+            if then.is_empty() {
+                return false;
+            }
+            let now: BTreeSet<_> = after(0.0).map(|at| at.to_array()).collect();
+            !then.is_subset(&now)
+        };
         let is_stuck = |mover: &Mover<K>, claim: &Claim| {
+            if flies_in(mover, claim) {
+                return true;
+            }
             let [first, last] = claim.inside;
             let mut all = chunks_in(first, last).map(IVec3::from);
             // Mostly everything is there.
-            if !all.any(&missing) {
+            if !all.any(missing) {
                 return false;
             }
             let Some(body) = mover.body.and_then(|b| world.bodies.get(b)) else {
                 return true;
             };
-            let center = frame.1 + inside.transform_point3(mover.center).floor().as_ivec3();
-            let center = split(center).0;
+            let center = center_of(mover);
             let is_near = center.cmpge(first).all() && center.cmple(last).all();
-            is_near && missing(center) || is_in(world, body, frame, claim.inside, missing)
+            let body = Reaching {
+                world,
+                body,
+                frame,
+                way: Vec3::ZERO,
+                deep: 1.0 + 1e-3,
+            };
+            mover.is_box
+                || is_near && missing(center)
+                || reached(body, claim.inside, missing).next().is_some()
         };
         for mover in movers {
             let old = self.claims.get_mut(&mover.id);

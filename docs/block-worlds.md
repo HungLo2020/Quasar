@@ -250,9 +250,10 @@ memory after everybody has left.
 In a window, terrain is generated in the background, and characters and bodies
 wait at the edge of what is loaded. A large body, such as a ship, waits until the
 ground under all of it is loaded, and what is tied to it by joints waits with
-it. For a loading screen,
-`Voxels::loaded_around` returns how many of the columns near a cell are
-ready. To load everything around the viewers at once, for example before the first
+it. What flies there faster than 2 units a second keeps its speed while it waits.
+
+For a loading screen, `Voxels::loaded_around` returns how many of the columns near a
+cell are ready. To load everything around the viewers at once, for example before the first
 frame, call `load_now` from an exclusive system:
 
 ```rust

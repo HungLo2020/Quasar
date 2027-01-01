@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 pub(super) struct Mover {
     pub id: Entity,
     pub body: Option<quasar_physics::rapier2d::dynamics::RigidBodyHandle>,
+    pub is_box: bool,
+    pub way: Vec3,
     pub center: Vec3,
     pub min: Vec3,
     pub max: Vec3,
