@@ -26,6 +26,7 @@ use crate::__bevy::world::{DeferredWorld, World};
 use crate::derive::Resource;
 use std::fmt;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 /// Tombstones are compacted once there are at least this many and they make
 /// up half of the list.
@@ -37,7 +38,9 @@ pub struct EntityOrder<M: Send + Sync + 'static> {
     entries: Vec<Option<Entity>>,
     index: EntityHashMap<usize>,
     live: usize,
-    walking: u32,
+    /// Every walk over this order holds a clone. It tells this order from
+    /// another one that took its place.
+    walks: Arc<()>,
     _marker: PhantomData<fn() -> M>,
 }
 
@@ -47,7 +50,7 @@ impl<M: Send + Sync + 'static> Default for EntityOrder<M> {
             entries: Vec::new(),
             index: EntityHashMap::default(),
             live: 0,
-            walking: 0,
+            walks: Arc::new(()),
             _marker: PhantomData,
         }
     }
@@ -132,7 +135,7 @@ impl<M: Send + Sync + 'static> EntityOrder<M> {
     /// Removes every entity. A [`run_in_order`] walk ends then: those added
     /// afterwards wait for the next one.
     pub fn clear(&mut self) {
-        if self.walking > 0 {
+        if self.is_walked() {
             // The walk goes by position, so those stay until it is over.
             self.entries.fill(None);
         } else {
@@ -145,13 +148,17 @@ impl<M: Send + Sync + 'static> EntityOrder<M> {
     /// Removes tombstones now, without changing the order of live entries.
     /// Does nothing during a [`run_in_order`] walk.
     pub fn compact(&mut self) {
-        if self.walking > 0 || self.live == self.entries.len() {
+        if self.is_walked() || self.live == self.entries.len() {
             return;
         }
         self.entries.retain(Option::is_some);
         for (i, e) in self.entries.iter().enumerate() {
             self.index.insert(e.expect("retained"), i);
         }
+    }
+
+    fn is_walked(&self) -> bool {
+        Arc::strong_count(&self.walks) > 1
     }
 
     fn maybe_compact(&mut self) {
@@ -227,7 +234,8 @@ impl<M: Send + Sync + 'static> Component for InOrder<M> {
 ///
 /// Entities added during the walk are not visited until the next walk, and
 /// entities removed during the walk are skipped if the walk has not reached
-/// them.
+/// them. The walk ends if the order is removed from the world or replaced by
+/// another one.
 /// Returns the number of entities visited.
 pub fn run_in_order<M: Send + Sync + 'static>(
     world: &mut World,
@@ -242,19 +250,20 @@ pub fn run_in_order<M: Send + Sync + 'static>(
 
 /// [`run_in_order`] for an order that is kept somewhere else than in its own
 /// resource. `find` is asked for it before each step; the walk ends if it is
-/// gone.
+/// gone or another one is there.
 pub fn walk_order<M: Send + Sync + 'static>(
     world: &mut World,
     find: impl for<'w> Fn(&'w mut World) -> Option<Mut<'w, EntityOrder<M>>>,
     mut tick: impl FnMut(&mut World, Entity),
 ) -> usize {
-    let Some(mut order) = find(world) else {
+    let Some(order) = find(world) else {
         return 0;
     };
-    order.walking += 1;
+    let walk = order.walks.clone();
     let mut visited = 0;
     for i in 0..order.entries.len() {
-        let Some(order) = find(world) else {
+        let order = find(world).filter(|o| Arc::ptr_eq(&o.walks, &walk));
+        let Some(order) = order else {
             return visited;
         };
         if let Some(entity) = order.get(i) {
@@ -262,9 +271,8 @@ pub fn walk_order<M: Send + Sync + 'static>(
             visited += 1;
         }
     }
+    drop(walk);
     if let Some(mut order) = find(world) {
-        // It may be another one by now, that nobody walks.
-        order.walking = order.walking.saturating_sub(1);
         order.maybe_compact();
     }
     visited

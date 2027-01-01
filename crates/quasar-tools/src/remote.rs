@@ -249,10 +249,10 @@ fn handle(world: &mut World, request: Request, immediate_steps: bool) {
         }
         "states" => {
             let kinds = world.get_resource::<StateKinds>().cloned();
+            let kinds = kinds.unwrap_or_default();
             Ok(kinds
-                .unwrap_or_default()
                 .iter()
-                .map(|k| json!({"kind": k.name, "now": k.now(world), "all": k.all}))
+                .map(|k| json!({"kind": kinds.name_of(k), "now": k.now(world), "all": k.all}))
                 .collect())
         }
         "state" => [

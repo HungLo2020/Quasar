@@ -265,10 +265,10 @@ pub(crate) fn register_builtins(app: &mut App) {
             let (how, name) = match a[..] {
                 [] => {
                     let kinds = w.get_resource::<StateKinds>().cloned();
+                    let kinds = kinds.unwrap_or_default();
                     let lines: Vec<_> = kinds
-                        .unwrap_or_default()
                         .iter()
-                        .map(|k| format!("{}: {}", k.name, k.now(w).join(", ")))
+                        .map(|k| format!("{}: {}", kinds.name_of(k), k.now(w).join(", ")))
                         .collect();
                     return Ok(lines.join("\n"));
                 }

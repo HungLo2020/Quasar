@@ -122,6 +122,26 @@ fn a_walk_goes_by_the_rules_when_things_change_level() {
 }
 
 #[test]
+fn a_walk_ends_when_its_level_starts_over() {
+    let mut app = game();
+    let world = app.world_mut();
+    let level = world.spawn(Level::default()).id();
+    let new = |world: &mut World| world.spawn((AT, Marker::new(), ChildOf(level))).id();
+    let old = [(); 3].map(|()| new(world));
+    let mut others = Vec::new();
+    let count = run_in_order_of::<Ticking>(world, InLevel::new(level), |world, _| {
+        for entity in old {
+            world.despawn(entity);
+        }
+        world.entity_mut(level).remove::<Level>();
+        world.entity_mut(level).insert(Level::default());
+        others = (0..3).map(|_| new(world)).collect();
+    });
+    assert_eq!(count, 1);
+    assert_eq!(list(world, InLevel::new(level)), others);
+}
+
+#[test]
 fn a_rest_changes_no_places_and_old_entities_count_too() {
     let mut app = App::new();
     app.add_plugins(ComponentsPlugin);

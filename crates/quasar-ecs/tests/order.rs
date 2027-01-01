@@ -313,3 +313,62 @@ fn ids_keep_the_next_waiter_on_replacement_and_do_not_recycle_high_water_marks()
     assert_eq!(world.resource_mut::<NetworkIds>().allocate(), NetworkId(26));
     assert_eq!(world.resource_mut::<Uuids>().allocate(), GameUuid(101));
 }
+
+/// Everything goes, and a new order takes the place of the one being walked.
+fn start_over(world: &mut World, old: &[Entity]) -> Vec<Entity> {
+    for entity in old {
+        world.despawn(*entity);
+    }
+    world.insert_resource(EntityOrder::<Ticking>::new());
+    (10..13)
+        .map(|i| world.spawn((Value(i), InOrder::<Ticking>::new())).id())
+        .collect()
+}
+
+#[test]
+fn a_walk_ends_when_another_order_takes_the_place_of_its_own() {
+    let mut world = World::new();
+    world.init_resource::<EntityOrder<Ticking>>();
+    let old = [0, 1, 2].map(|i| world.spawn((Value(i), InOrder::<Ticking>::new())).id());
+    let (mut seen, mut new) = (Vec::new(), Vec::new());
+    let visited = run_in_order::<Ticking>(&mut world, |world, e| {
+        seen.push(e);
+        new = start_over(world, &old);
+        // The new one can be walked meanwhile.
+        assert_eq!(run_in_order::<Ticking>(world, |_, _| ()), 3);
+    });
+    assert_eq!((visited, &seen[..]), (1, &old[..1]));
+    seen.clear();
+    assert_eq!(run_in_order::<Ticking>(&mut world, |_, e| seen.push(e)), 3);
+    assert_eq!(seen, new);
+
+    // An order replaced by an inner walk ends the outer one too.
+    let mut inner = 0;
+    let visited = run_in_order::<Ticking>(&mut world, |world, _| {
+        inner += run_in_order::<Ticking>(world, |world, _| {
+            start_over(world, &new);
+        });
+    });
+    assert_eq!((visited, inner), (1, 1));
+}
+
+#[test]
+fn an_order_that_was_put_away_during_a_walk_still_closes_its_gaps() {
+    let mut world = World::new();
+    world.init_resource::<EntityOrder<Ticking>>();
+    let all: Vec<_> = (0..200)
+        .map(|i| world.spawn((Value(i), InOrder::<Ticking>::new())).id())
+        .collect();
+    let mut away = None;
+    let visited = run_in_order::<Ticking>(&mut world, |world, _| {
+        away = world.remove_resource::<EntityOrder<Ticking>>();
+    });
+    assert_eq!(visited, 1);
+    world.insert_resource(away.unwrap());
+    for entity in &all[..150] {
+        world.despawn(*entity);
+    }
+    let order = world.resource::<EntityOrder<Ticking>>();
+    assert!(order.position(all[199]).unwrap() < 150);
+    assert_eq!(order.to_vec(), all[150..]);
+}

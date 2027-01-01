@@ -153,7 +153,7 @@ cargo run -p quasar-tools --example remote -- 127.0.0.1:7777 \
 | `freeze`, `unfreeze` | | Stops and resumes the simulation |
 | `step` | `ticks` | Runs ticks and answers when they are done |
 | `states` | | The game's states |
-| `state` | `set`, `push` or `leave` | Changes the state, such as `{"cmd":"state","push":"Paused"}` |
+| `state` | `set`, `push` or `leave` | Changes the state, such as `{"cmd":"state","push":"Paused"}`. If several enums have the name, write `Screen::Paused` |
 | `input` | `events` | [Plays the game](#playing-the-game) |
 | `entities` | | How many entities there are |
 | `query` | `name`, `args` | Runs a [query](#queries) |

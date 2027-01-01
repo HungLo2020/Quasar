@@ -52,7 +52,11 @@ for every state in the stack, and `on_top` only for the topmost.
 
 An entity with `OnlyIn::state(Screen::Playing)`, or `"OnlyIn": "Playing"` in a
 scene file, is despawned when that state ends. A game can use several state
-enums at the same time.
+enums at the same time. If more than one has a `Playing`, write
+`"Screen::Playing"`; if two plugins both have a `Screen`, put the module in
+front: `"menus::Screen::Playing"`. A name that still fits several states ends
+with none of them, and the error output says which ones it fits. `OnlyIn::state`
+always means exactly the enum it was given.
 
 ### Pausing
 
