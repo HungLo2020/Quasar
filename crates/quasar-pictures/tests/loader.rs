@@ -16,8 +16,12 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 
 /// Loads only in `run`, from memory, and counts what it reads.
 fn loader(memory: usize) -> (PictureLoader, Arc<AtomicUsize>) {
+    loader_from(memory, png(200, 300))
+}
+
+fn loader_from(memory: usize, file: Vec<u8>) -> (PictureLoader, Arc<AtomicUsize>) {
     let reads = Arc::new(AtomicUsize::new(0));
-    let (counted, file) = (reads.clone(), png(200, 300));
+    let counted = reads.clone();
     let config = PictureConfig {
         workers: 0,
         memory,
@@ -150,16 +154,26 @@ fn another_size_shows_until_the_right_one_is_ready() {
 
 #[test]
 fn more_than_the_queue_holds_loads_in_turn() {
-    let (mut loader, _) = loader(1 << 30);
+    // This checks queue pressure, not shrinking. Decode a small real PNG
+    // for each distinct task; the other tests still exercise larger images.
+    let (mut loader, reads) = loader_from(1 << 30, png(SIZE.0, SIZE.1));
     let names: Vec<String> = (0..700).map(|i| i.to_string()).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    for _ in 0..4 {
+    for round in 0..4 {
         frame(&mut loader, &names);
+        if round == 0 {
+            let queued = loader.stats().loading;
+            assert!(
+                queued > 0 && queued < names.len(),
+                "fixture must saturate the queue"
+            );
+        }
         loader.run();
     }
     assert_eq!(loader.stats().ready + loader.stats().loading, 700);
     frame(&mut loader, &names);
     assert_eq!(loader.stats().ready, 700);
+    assert_eq!(reads.load(SeqCst), 700, "each picture is read exactly once");
 }
 
 #[test]
