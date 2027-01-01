@@ -56,7 +56,8 @@ mod tests {
         let job = pool
             .spawn(move |_| {
                 started.send(()).unwrap();
-                waits.recv_timeout(TIMEOUT)
+                waits
+                    .recv_timeout(TIMEOUT)
                     .expect("pool drop did not return");
                 Ok::<_, std::convert::Infallible>(())
             })
@@ -84,7 +85,8 @@ mod tests {
         let own = Arc::clone(&pool);
         let (go_on, waits) = mpsc::channel::<()>();
         let job = pool.spawn(move |_| {
-            waits.recv_timeout(TIMEOUT)
+            waits
+                .recv_timeout(TIMEOUT)
                 .expect("last pool reference was not released");
             drop(own);
             Ok::<_, std::convert::Infallible>(())
