@@ -92,7 +92,7 @@ println!("{} {}", nearby.wait()?, paths.wait()?);
 - A job must not wait for another job of the same pool. This returns a `NestedBlocking`
   error instead of a deadlock. Use dependencies or a scope.
 - Dropping the pool cancels its jobs and doesn't wait for them. Call `shutdown` first if they
-  must finish.
+  must finish, or `shutdown_cancelling` to cancel them and wait until its threads are gone.
 
 ## Long work in the background
 

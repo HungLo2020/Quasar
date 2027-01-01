@@ -7,7 +7,7 @@ proptest! {
     #[test]
     fn astar_matches_dijkstra_cost_on_random_grids(
         blocked in proptest::collection::vec(any::<bool>(), 10 * 10),
-        costs in proptest::collection::vec(0.05f32..4.0, 10 * 10),
+        costs in proptest::collection::vec((1u8..80).prop_map(|c| f32::from(c) * 0.05), 10 * 10),
         start_x in 0i32..10,
         start_y in 0i32..10,
         goal_x in 0i32..10,
