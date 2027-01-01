@@ -184,3 +184,159 @@ fn custom_widgets_get_parts_of_lines() {
         .collect();
     assert_eq!(deltas, [Vec2::new(0.0, 1.0), Vec2::new(0.25, -0.5)]);
 }
+
+#[test]
+fn a_gesture_has_the_same_distance_across_event_partitions_and_dpi() {
+    for scale in [1.0, 2.0] {
+        for snapshot in [false, true] {
+            let fresh = |widget| {
+                let mut page = Page::new(scale, snapshot, widget);
+                page.ui.set_theme(Theme {
+                    row_height: 24.0,
+                    ..Theme::modern()
+                });
+                page.turn(&[]);
+                page
+            };
+            let row_pixels = 24.0 * f64::from(scale);
+            for parts in [1, 2, 3, 4, 8, 16, 24] {
+                let ticks =
+                    vec![((0.0, 0.0), (0.0, -row_pixels / f64::from(parts))); parts as usize];
+                for split_across_frames in [false, true] {
+                    let mut rows = fresh(list());
+                    rows.ui.set_list_scroll(rows.id, 10).unwrap();
+                    let mut continuous = fresh(panel(true));
+                    continuous
+                        .ui
+                        .add_child(
+                            continuous.id,
+                            panel(false),
+                            LayoutItem::size(Length::Fixed(900.0), Length::Fixed(900.0)),
+                        )
+                        .unwrap();
+                    continuous.turn(&[]);
+                    continuous
+                        .ui
+                        .set_scroll(continuous.id, Vec2::new(50.0, 50.0))
+                        .unwrap();
+                    if split_across_frames {
+                        for tick in &ticks {
+                            rows.turn(std::slice::from_ref(tick));
+                            continuous.turn(std::slice::from_ref(tick));
+                        }
+                    } else {
+                        rows.turn(&ticks);
+                        continuous.turn(&ticks);
+                    }
+                    assert_eq!(
+                        rows.row(),
+                        11,
+                        "scale={scale} snapshot={snapshot} parts={parts} split={split_across_frames}"
+                    );
+                    assert!(
+                        (continuous.at().y - (50.0 + row_pixels as f32)).abs() < 0.01,
+                        "scale={scale} snapshot={snapshot} parts={parts} split={split_across_frames}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn partial_rows_do_not_leak_between_differently_scaled_windows() {
+    for snapshot in [false, true] {
+        let fresh = |scale| {
+            let mut page = Page::new(scale, snapshot, list());
+            page.ui.set_theme(Theme {
+                row_height: 24.0,
+                ..Theme::modern()
+            });
+            page.turn(&[]);
+            page.ui.set_list_scroll(page.id, 10).unwrap();
+            page
+        };
+        let (mut primary, mut detached) = (fresh(1.0), fresh(2.0));
+        primary.pixels(0.0, -18.0);
+        detached.pixels(0.0, -12.0);
+        assert_eq!((primary.row(), detached.row()), (10, 10));
+        primary.pixels(0.0, -6.0);
+        assert_eq!((primary.row(), detached.row()), (11, 10));
+        detached.pixels(0.0, -36.0);
+        assert_eq!((primary.row(), detached.row()), (11, 11));
+        primary.lines(-2.0);
+        detached.lines(-2.0);
+        assert_eq!((primary.row(), detached.row()), (13, 13));
+    }
+}
+
+#[test]
+fn changing_list_targets_does_not_transfer_fractional_rows() {
+    for snapshot in [false, true] {
+        let mut ui = Ui::new(Theme {
+            row_height: 24.0,
+            ..Theme::modern()
+        });
+        let root = ui.add_root(
+            Widget::Panel {
+                layout: PanelLayout::Stack {
+                    direction: StackDirection::Horizontal,
+                    gap: 0.0,
+                },
+                padding: Edges::ZERO,
+                clip: true,
+                scrollable: false,
+            },
+            LayoutItem::fill(),
+            Layer::Normal,
+            false,
+        );
+        let item = LayoutItem::size(Length::fixed(100.0), Length::Fill);
+        let a = ui.add_child(root, list(), item.clone()).unwrap();
+        let b = ui.add_child(root, list(), item).unwrap();
+        ui.layout(VIEW, 1.0, Edges::ZERO, &MonospaceMeasure);
+        let center = |id| {
+            ui.layout_entries()
+                .iter()
+                .find(|entry| entry.id == id)
+                .unwrap()
+                .rect
+                .center()
+        };
+        let (pa, pb) = (center(a), center(b));
+        for id in [a, b] {
+            ui.set_list_scroll(id, 10).unwrap();
+        }
+        let turn = |ui: &mut Ui, pointer: Vec2, y: f64| {
+            let mut input = InputState::default();
+            input.cursor_moved(f64::from(pointer.x), f64::from(pointer.y));
+            input.scroll((0.0, 0.0), (0.0, y));
+            let frame = input.frame(1);
+            let bindings = UiBindings::default();
+            if snapshot {
+                ui.update(
+                    &from_frame_input(&frame, &bindings),
+                    VIEW,
+                    1.0,
+                    Edges::ZERO,
+                    &MonospaceMeasure,
+                    0.016,
+                )
+            } else {
+                ui.apply_events(
+                    &events_from_frame_input(&frame, &bindings),
+                    VIEW,
+                    1.0,
+                    Edges::ZERO,
+                    &MonospaceMeasure,
+                    0.016,
+                )
+            }
+        };
+        turn(&mut ui, pa, -18.0);
+        turn(&mut ui, pb, -6.0);
+        assert_eq!((ui.list_scroll(a), ui.list_scroll(b)), (Some(10), Some(10)));
+        turn(&mut ui, pb, -18.0);
+        assert_eq!((ui.list_scroll(a), ui.list_scroll(b)), (Some(10), Some(11)));
+    }
+}
