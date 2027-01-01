@@ -559,6 +559,57 @@ fn what_is_partly_over_missing_chunks_is_held() {
     assert!(!held(from + up, to + up, 0.0, 0, false));
 }
 
+/// A voxel shape's padded broad-phase box must not hold a body at the edge
+/// of loaded terrain, but a real block overlap beyond the cell margin must.
+#[test]
+fn missing_chunks_hold_actual_voxels_not_their_padded_bounds() {
+    let held = |x: f32, with_body: bool, missing: bool| {
+        let mut world = PhysicsWorld::new(WorldConfig3::default()).unwrap();
+        let start = Vec3::new(x, 8.0, 8.0);
+        let body = world
+            .raw_mut()
+            .insert_body(RigidBodyBuilder::dynamic().translation(start));
+        let mut schema = Schema::new();
+        let block = schema.channel("block", StorageKind::Paletted, 0u16);
+        let mut volume = Volume::<Cube16>::new(schema);
+        for x in 0..6 {
+            volume.set(block, IVec3::new(x, 0, 0), 1);
+        }
+        let mut ship = VoxelGrid::<u32>::on_body(Vec3::ONE, body, Pose::IDENTITY);
+        tell(&mut ship, &volume, block, IVec3::ZERO);
+        ship.build(world.raw_mut(), |_| false, ColliderBuilder::new);
+
+        let raw = world.raw();
+        let collider = &raw.colliders[raw.bodies[body].colliders()[0]];
+        let padded = collider.compute_aabb();
+        let exact = bounds(collider);
+        assert!((exact.maxs.x - (x + 6.0)).abs() < 1e-4, "{exact:?}");
+        // The Parry voxel shape claims two extra cells beyond the actual arm.
+        assert!(padded.maxs.x >= exact.maxs.x + 1.9, "{padded:?}");
+        let mover = Mover {
+            id: 7,
+            body: with_body.then_some(body),
+            center: start,
+            min: padded.mins,
+            max: padded.maxs,
+            reach: Vec3::ZERO,
+            asleep: false,
+        };
+        let mut ground = Ground::in_world(Vec3::ONE, Pose::IDENTITY, IVec3::ZERO);
+        let mut found = Followed::default();
+        ground.follow(raw, &[mover], 0..1, |c| missing && c.x >= 1, &mut found);
+        found.held.contains(&7)
+    };
+
+    // The padded box reaches two cells into missing ground, while the actual
+    // arm ends exactly at the boundary (x = 16).
+    assert!(held(10.0, false, true), "box-only control");
+    assert!(!held(10.0, true, true), "no actual overlap");
+    assert!(!held(10.5, true, true), "less than a cell of overlap");
+    assert!(held(12.0, true, true), "actual overlap beyond the margin");
+    assert!(!held(12.0, true, false), "ground has loaded");
+}
+
 /// Flat ground of 4 x 4 chunks, with a slab half as high on some cells.
 /// `friction` is for each cell from above.
 fn slippery(
