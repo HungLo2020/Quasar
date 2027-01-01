@@ -5,6 +5,7 @@ your game when you upgrade. There is one page per month, newest release first.
 Each release links to its source and to the commits since the previous one. The
 [index of months](changelog/index.md) lists the same pages.
 
+- [January 2027](changelog/1.2027.md)
 - [December 2026](changelog/12.2026.md)
 - [November 2026](changelog/11.2026.md)
 - [October 2026](changelog/10.2026.md)
