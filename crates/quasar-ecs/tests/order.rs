@@ -372,3 +372,32 @@ fn an_order_that_was_put_away_during_a_walk_still_closes_its_gaps() {
     assert!(order.position(all[199]).unwrap() < 150);
     assert_eq!(order.to_vec(), all[150..]);
 }
+
+#[test]
+fn a_panicking_tick_does_not_leave_order_compaction_disabled() {
+    let mut world = World::new();
+    world.init_resource::<EntityOrder<Ticking>>();
+    let all: Vec<_> = (0..200)
+        .map(|i| world.spawn((Value(i), InOrder::<Ticking>::new())).id())
+        .collect();
+
+    // A caller that catches an entity tick failure must not leave the order in
+    // a perpetual walking state. Test unwind recovery, not process aborts.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_in_order::<Ticking>(&mut world, |_, _| panic!("deliberate test tick failure"))
+    }));
+    assert!(result.is_err());
+
+    for entity in &all[..150] {
+        world.despawn(*entity);
+    }
+    let order = world.resource::<EntityOrder<Ticking>>();
+    assert_eq!(order.to_vec(), all[150..]);
+    assert!(
+        order.position(all[199]).unwrap() < 150,
+        "tombstones should compact after unwind"
+    );
+    let mut seen = Vec::new();
+    assert_eq!(run_in_order::<Ticking>(&mut world, |_, e| seen.push(e)), 50);
+    assert_eq!(seen, all[150..]);
+}

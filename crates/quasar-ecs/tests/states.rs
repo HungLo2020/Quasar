@@ -159,3 +159,45 @@ fn tools_name_the_kind_they_mean() {
         assert!(states::apply(&mut world));
     }
 }
+
+#[test]
+fn a_batch_of_noops_preserves_the_queued_transition_across_the_round_limit() {
+    let mut world = World::new();
+    world.init_resource::<Messages<StateChanged>>();
+    states::add(&mut world, one::Screen::Playing);
+    assert!(states::apply(&mut world));
+    world.resource_mut::<Messages<StateChanged>>().clear();
+
+    // The current apply implementation is bounded to 16 rounds. Consuming only
+    // no-ops must report no transition, without losing the real one behind them.
+    for _ in 0..17 {
+        set(&mut world, one::Screen::Playing);
+    }
+    set(&mut world, one::Screen::Menu);
+    assert!(!states::apply(&mut world));
+    assert_eq!(
+        *world.resource::<State<one::Screen>>().get(),
+        one::Screen::Playing
+    );
+    assert!(world.resource::<Messages<StateChanged>>().is_empty());
+
+    assert!(states::apply(&mut world));
+    assert_eq!(
+        *world.resource::<State<one::Screen>>().get(),
+        one::Screen::Menu
+    );
+    let changes: Vec<_> = world
+        .resource_mut::<Messages<StateChanged>>()
+        .drain()
+        .collect();
+    assert_eq!(
+        changes,
+        [StateChanged {
+            kind: "Screen".into(),
+            from: vec!["Playing".into()],
+            to: vec!["Menu".into()],
+        }]
+    );
+    assert!(!states::apply(&mut world));
+    assert!(world.resource::<Messages<StateChanged>>().is_empty());
+}
