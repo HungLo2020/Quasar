@@ -1090,3 +1090,80 @@ fn ball_joints_stay_in_their_cone_and_can_start_bent() {
         }
     });
 }
+
+/// Code-owned liquid state is supported by InLiquid, independently of a tile or water plugin.
+fn neutral_float(app: &mut App) -> Entity {
+    use quasar_components::{Floats, InLiquid};
+    app.world_mut()
+        .spawn((
+            Body {
+                mass: 2.0,
+                ..Body::default()
+            },
+            Collider::sphere(0.5),
+            Floats::new(1.0),
+            InLiquid {
+                liquid: "water".into(),
+                depth: 1.0,
+                density: 1.0,
+                drag: 2.0,
+                ..InLiquid::default()
+            },
+            at(0.0, 5.0, 0.0),
+        ))
+        .id()
+}
+
+#[test]
+fn liquid_depth_change_wakes_a_sleeping_float() {
+    both(|mut app, d| {
+        let e = neutral_float(&mut app);
+        ticks(&mut app, 100);
+        assert!(sleeps(&app, e), "{d}: neutral float must first sleep");
+        let before = place(&app, e).y;
+        assert!((4.5..=5.1).contains(&before), "{d}: {before}");
+        app.world_mut()
+            .get_mut::<quasar_components::InLiquid>(e)
+            .unwrap()
+            .depth = 0.5;
+        ticks(&mut app, 20);
+        assert!(
+            place(&app, e).y < before - 1.0,
+            "{d}: {:?} from {before}",
+            place(&app, e)
+        );
+    });
+}
+
+#[test]
+fn changing_only_torque_wakes_a_steady_hovering_body() {
+    both(|mut app, d| {
+        let weight = -app.world().resource::<PhysicsSettings>().gravity * 2.0;
+        let mut spawn = |x| {
+            app.world_mut()
+                .spawn((
+                    Body {
+                        mass: 2.0,
+                        turn_drag: 0.0,
+                        ..Body::default()
+                    },
+                    Collider::sphere(0.5),
+                    Force {
+                        push: weight,
+                        turn: Vec3::ZERO,
+                    },
+                    at(x, 5.0, 0.0),
+                ))
+                .id()
+        };
+        let (changed, unchanged) = (spawn(0.0), spawn(5.0));
+        ticks(&mut app, 100);
+        assert!(sleeps(&app, changed) && sleeps(&app, unchanged), "{d}");
+        app.world_mut().get_mut::<Force>(changed).unwrap().turn.z = 1.0;
+        ticks(&mut app, 10);
+        assert!(!sleeps(&app, changed), "{d}");
+        assert!(get::<Velocity>(&app, changed).angular.z > 1.0, "{d}");
+        assert!(sleeps(&app, unchanged), "{d}");
+        near(place(&app, changed).y, 5.0, 0.01, d);
+    });
+}
