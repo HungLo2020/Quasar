@@ -827,7 +827,11 @@ fn rank() -> i64 {
 #[cfg(target_os = "linux")]
 fn ranks(pool: &JobPool) -> [i64; 8] {
     let jobs = [(); 8].map(|()| pool.spawn(|_| Ok::<_, JobError>(rank())).unwrap());
-    jobs.map(|job| job.wait().unwrap())
+    jobs.map(|job| {
+        job.wait_timeout(Duration::from_secs(5))
+            .expect("worker never ran")
+            .unwrap()
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -846,20 +850,78 @@ fn only_the_workers_of_a_background_pool_come_after_other_threads() {
 fn workers_can_be_lowered_by_as_much_as_a_game_wants() {
     let own = rank();
     let config = JobPoolConfig::new(2, 16);
-    for by in [0, 1, 12, 19, 20] {
-        let start = move |_| assert_eq!(lower_this_thread(by).is_ok(), by < 20);
+    for by in [0, 1, 10, 12, 19, 20] {
+        // The test process may itself have inherited a lower priority.
+        // Do not try to raise the priority of its workers.
+        if by != 0 && i64::from(by) < own {
+            continue;
+        }
+        let (sender, started) = mpsc::channel();
+        let start = move |worker| {
+            let result = lower_this_thread(by).map_err(|error| error.kind());
+            sender.send((worker, result, rank())).unwrap();
+        };
         let pool = JobPool::with_start(config, start).unwrap();
-        let expected = if by < 20 { own.max(by.into()) } else { own };
+        let expected = if by == 0 || by > 19 { own } else { by.into() };
+        let expected_result = if by > 19 {
+            Err(io::ErrorKind::InvalidInput)
+        } else {
+            Ok(())
+        };
+        // Worker-start panics are deliberately caught by the pool. Assert
+        // its actual return value here, rather than inside that callback.
+        let mut workers = Vec::new();
+        for _ in 0..2 {
+            let (worker, result, actual) = started
+                .recv_timeout(Duration::from_secs(5))
+                .expect("worker startup did not report");
+            assert_eq!(result, expected_result, "worker {worker}, {by}");
+            assert_eq!(actual, expected, "worker {worker}, {by}");
+            workers.push(worker);
+        }
+        workers.sort_unstable();
+        assert_eq!(workers, [0, 1]);
         assert_eq!(ranks(&pool), [expected; 8], "{by}");
         // A scope borrows the calling thread, which stays as it is.
-        let scoped = pool.scope(|scope| {
+        pool.scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| ());
             }
-        });
-        scoped.unwrap();
+        })
+        .unwrap();
         assert_eq!(rank(), own);
+        pool.shutdown().unwrap();
+        assert_eq!(started.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_background_pool_is_lowered_before_its_worker_start_callback() {
+    let own = rank();
+    let (sender, started) = mpsc::channel();
+    let config = JobPoolConfig::new(2, 16).background(true);
+    let pool = JobPool::with_start(config, move |worker| {
+        let before = rank();
+        let result = lower_this_thread(19).map_err(|error| error.kind());
+        sender.send((worker, before, result)).unwrap();
+    })
+    .unwrap();
+    let mut workers = Vec::new();
+    for _ in 0..2 {
+        let (worker, before, result) = started
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker startup did not report");
+        assert!(before >= 10, "worker {worker} began at {before}");
+        assert_eq!(result, Ok(()));
+        workers.push(worker);
+    }
+    workers.sort_unstable();
+    assert_eq!(workers, [0, 1]);
+    assert_eq!(ranks(&pool), [19; 8]);
+    assert_eq!(rank(), own);
+    pool.shutdown().unwrap();
+    assert_eq!(started.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 }
 
 #[test]
@@ -878,15 +940,38 @@ fn each_worker_starts_once_before_its_first_job() {
         .map(|_| pool.spawn(|_| Ok::<_, JobError>(STARTED.get())).unwrap())
         .collect();
     for job in jobs {
-        assert_eq!(job.wait().unwrap(), 1);
+        assert_eq!(
+            job.wait_timeout(Duration::from_secs(5))
+                .expect("worker never ran")
+                .unwrap(),
+            1
+        );
     }
     pool.shutdown().unwrap();
-    let mut started: Vec<usize> = started.iter().collect();
-    started.sort_unstable();
-    assert_eq!(started, [0, 1, 2]);
+    let mut workers = Vec::new();
+    for _ in 0..3 {
+        workers.push(
+            started
+                .recv_timeout(Duration::from_secs(5))
+                .expect("worker never started"),
+        );
+    }
+    workers.sort_unstable();
+    assert_eq!(workers, [0, 1, 2]);
+    assert_eq!(started.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 
-    let manual = JobPool::with_start(JobPoolConfig::manual(), |_| panic!("no worker")).unwrap();
+    // A panic from an unexpectedly invoked callback could be swallowed.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    let manual = JobPool::with_start(JobPoolConfig::manual(), move |_| {
+        observed.fetch_add(1, Ordering::SeqCst);
+    })
+    .unwrap();
     let job = manual.spawn(|_| Ok::<_, JobError>(STARTED.get())).unwrap();
     manual.run_all();
-    assert_eq!(job.wait().unwrap(), 0);
+    assert_eq!(
+        job.wait_timeout(Duration::from_secs(5)).unwrap().unwrap(),
+        0
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
