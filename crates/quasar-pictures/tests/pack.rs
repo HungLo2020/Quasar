@@ -18,14 +18,24 @@ fn check(sizes: &[(u32, u32)], options: &PackOptions, packed: &Packed) {
     assert_eq!(packed.places.len(), sizes.len());
     let (width, height) = packed.size;
     assert!(width <= options.max.0 && height <= options.max.1);
-    assert!(width.is_multiple_of(options.align) && height.is_multiple_of(options.align));
-    let p = options.padding;
-    let cells: Vec<_> = (sizes.iter().zip(&packed.places))
+    let align = u64::from(options.align.max(1));
+    assert!(u64::from(width).is_multiple_of(align) && u64::from(height).is_multiple_of(align));
+    let p = u64::from(options.padding);
+    // Independently round both sides out to aligned cell boundaries. Checking
+    // only visible pixels and nominal padding can miss overlap in a mip level.
+    let rounded_padding = p.div_ceil(align) * align;
+    let cells: Vec<_> = sizes
+        .iter()
+        .zip(&packed.places)
         .filter(|(size, _)| size.0 > 0 && size.1 > 0)
         .map(|(&(w, h), &(x, y))| {
-            assert!(x.is_multiple_of(options.align) && y.is_multiple_of(options.align));
-            assert!(x >= p && y >= p && x + w + p <= width && y + h + p <= height);
-            (x - p, y - p, x + w + p, y + h + p)
+            let (w, h, x, y) = (u64::from(w), u64::from(h), u64::from(x), u64::from(y));
+            assert!(x.is_multiple_of(align) && y.is_multiple_of(align));
+            assert!(x >= rounded_padding && y >= rounded_padding);
+            let right = (x + w + p).div_ceil(align) * align;
+            let bottom = (y + h + p).div_ceil(align) * align;
+            assert!(right <= u64::from(width) && bottom <= u64::from(height));
+            (x - rounded_padding, y - rounded_padding, right, bottom)
         })
         .collect();
     for (i, a) in cells.iter().enumerate() {
@@ -145,4 +155,54 @@ fn a_page_fills_up_as_they_come() {
     let mut edge = Packer::new(u32::MAX, u32::MAX);
     assert_eq!(edge.insert(u32::MAX, u32::MAX), Some((0, 0)));
     assert_eq!(edge.insert(1, 1), None);
+}
+
+#[test]
+fn a_later_wider_rectangle_is_not_lost_in_a_tall_growth() {
+    let limited = PackOptions {
+        max: (4096, 4096),
+        ..Default::default()
+    };
+    assert_eq!(
+        pack(&[(8192, 16), (16, 8192), (4097, 4097)], &limited),
+        Err(PackError::TooLarge(vec![0, 1, 2]))
+    );
+    for sizes in [
+        [(128, 64), (256, 32)],
+        [(2048, 2048), (3000, 1024)],
+        [(2048, 2048), (1024, 1024)],
+    ] {
+        for mip in 0..=4 {
+            let options = PackOptions {
+                max: (4096, 4096),
+                align: 1 << mip,
+                ..Default::default()
+            };
+            let packed = pack(&sizes, &options).unwrap();
+            check(&sizes, &options, &packed);
+            // A consumer can round each axis up for a power-of-two texture
+            // without exceeding this power-of-two limit.
+            assert!(packed.size.0.next_power_of_two() <= options.max.0);
+            assert!(packed.size.1.next_power_of_two() <= options.max.1);
+        }
+    }
+}
+
+#[test]
+fn rejected_incremental_insert_leaves_the_next_placements_unchanged() {
+    let mut page = Packer::new(64, 64);
+    assert_eq!(page.insert(40, 30), Some((0, 0)));
+    assert_eq!(page.insert(24, 10), Some((40, 0)));
+    let mut control = page.clone();
+    assert_eq!(page.insert(64, 50), None);
+    assert_eq!(page.insert(65, 1), None);
+    assert_eq!(page.used(), control.used());
+    let mut fitted = 0;
+    for (width, height) in [(24, 20), (20, 16), (40, 20), (1, 1)] {
+        let actual = page.insert(width, height);
+        assert_eq!(actual, control.insert(width, height));
+        fitted += usize::from(actual.is_some());
+        assert_eq!(page.used(), control.used());
+    }
+    assert!(fitted > 0);
 }

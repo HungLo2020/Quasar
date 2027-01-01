@@ -184,6 +184,77 @@ fn raster_and_atlas_reuse_unchanged_glyphs() {
 }
 
 #[test]
+fn glyph_atlas_page_growth_preserves_previous_pixels_and_versions() {
+    use quasar_text::{GlyphAtlas, GlyphRasterizer, TextError};
+
+    let mut engine = engine();
+    let layout = engine.layout("A", &TextStyle::new(20.0), None).unwrap();
+    let template = GlyphRasterizer::new()
+        .rasterize(&mut engine, &layout.glyphs()[0])
+        .unwrap();
+    let glyph = |id: u16, color: bool, alpha: u8| {
+        let mut bitmap = template.clone();
+        bitmap.key.glyph_id = id;
+        bitmap.width = 40;
+        bitmap.height = 30;
+        bitmap.color = color;
+        bitmap.data = if color {
+            [10, 20, 30, alpha].repeat(40 * 30)
+        } else {
+            vec![alpha; 40 * 30]
+        };
+        bitmap
+    };
+    let pixel = |atlas: &GlyphAtlas, entry: quasar_text::AtlasEntry, dx: u32, dy: u32| {
+        let page = &atlas.pages()[entry.page as usize];
+        let offset = (((entry.y + dy) * page.width + entry.x + dx) * 4) as usize;
+        <[u8; 4]>::try_from(&page.rgba[offset..offset + 4]).unwrap()
+    };
+    let mut atlas = GlyphAtlas::new(AtlasConfig {
+        size: 64,
+        padding: 1,
+        max_pages: 2,
+    })
+    .unwrap();
+
+    let first = atlas.insert(glyph(1, false, 80)).unwrap();
+    let second = atlas.insert(glyph(2, true, 120)).unwrap();
+    assert_eq!((first.page, second.page), (0, 0));
+    assert_eq!(pixel(&atlas, first, 39, 29), [255, 255, 255, 80]);
+    assert_eq!(pixel(&atlas, second, 39, 29), [10, 20, 30, 120]);
+    let first_page = atlas.pages()[0].rgba.clone();
+    let first_version = atlas.pages()[0].version;
+
+    let third = atlas.insert(glyph(3, false, 160)).unwrap();
+    let fourth = atlas.insert(glyph(4, true, 200)).unwrap();
+    assert_eq!((third.page, fourth.page), (1, 1));
+    assert_eq!(atlas.pages()[0].rgba, first_page);
+    assert_eq!(atlas.pages()[0].version, first_version);
+    assert_eq!(pixel(&atlas, third, 39, 29), [255, 255, 255, 160]);
+    assert_eq!(pixel(&atlas, fourth, 39, 29), [10, 20, 30, 200]);
+    let second_page = atlas.pages()[1].rgba.clone();
+    let second_version = atlas.pages()[1].version;
+    assert!(second_version > first_version);
+
+    assert_eq!(
+        atlas.insert(glyph(5, false, 220)),
+        Err(TextError::AtlasFull)
+    );
+    assert!(atlas.is_full());
+    assert_eq!(atlas.insert(glyph(1, false, 80)).unwrap(), first);
+    assert_eq!(atlas.pages()[0].rgba, first_page);
+    assert_eq!(atlas.pages()[1].rgba, second_page);
+    assert_eq!(atlas.pages()[0].version, first_version);
+    assert_eq!(atlas.pages()[1].version, second_version);
+    assert_eq!(atlas.entries(), 4);
+
+    atlas.clear();
+    assert!(!atlas.is_full());
+    assert_eq!(atlas.insert(glyph(1, false, 80)).unwrap(), first);
+    assert!(atlas.pages()[0].version > second_version);
+}
+
+#[test]
 fn dpi_scale_changes_raster_size_and_layout() {
     let mut engine = engine();
     let small = engine
