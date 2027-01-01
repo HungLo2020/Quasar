@@ -4,15 +4,13 @@ use quasar_assets::{
     Asset, AssetErrorKind, AssetLoader, AssetPath, AssetServer, AsyncAssetServer, AsyncConfig,
     BytesLoader, FileSource, LoadContext, MemorySource,
 };
-#[cfg(feature = "hot-reload")]
-use std::time::Instant;
 use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Debug)]
@@ -350,10 +348,10 @@ fn loader_replacement_on_the_worker_supersedes_only_affected_results() {
         .unwrap();
     let revision = changed.wait(Duration::from_secs(3)).unwrap().unwrap();
     assert_eq!(revision, before + 1);
+    assert_eq!(server.revision(), revision);
+    assert!(old.is_stale(server.revision()) && child.is_stale(server.revision()));
     let now = load("active");
     let new_child = take(&mut server.load::<ChildLoader>("child.txt").unwrap()).unwrap();
-    // The subsequent loads also establish that the worker has finished the reconfiguration.
-    assert!(server.revision() >= revision);
     assert_eq!((&*old.handle.0, &*now.handle.0), ("old:base", "new:base"));
     assert_eq!(now.revision, revision);
     assert_ne!(old.handle.id(), now.handle.id());
@@ -415,6 +413,60 @@ fn an_answer_comes_after_the_revision_it_belongs_to() {
     }
 }
 
+#[test]
+fn polling_answers_observes_the_revision_without_another_job() {
+    fn poll<T>(mut take: impl FnMut() -> Option<Result<T, quasar_assets::AssetError>>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(answer) = take() {
+                return answer.unwrap();
+            }
+            assert!(Instant::now() < deadline, "async result before timeout");
+            std::thread::yield_now();
+        }
+    }
+
+    let mut assets = AssetServer::new();
+    assets.mount("", memory()).unwrap();
+    assets.register(BytesLoader);
+    let server = AsyncAssetServer::new(assets, AsyncConfig::default()).unwrap();
+    let (release, gate) = mpsc::channel();
+    let mut blocker = server
+        .run(move |_| gate.recv_timeout(Duration::from_secs(3)).unwrap())
+        .unwrap();
+    let mut initial = server.load::<BytesLoader>("a.txt").unwrap();
+    assert!(initial.try_take().is_none());
+    release.send(()).unwrap();
+    poll(|| blocker.try_take());
+    let old = poll(|| initial.try_take());
+    let mut unaffected = server.load::<BytesLoader>("b.txt").unwrap();
+    let unaffected = poll(|| unaffected.try_take());
+
+    let mut invalidation = server.invalidate("a.txt", true).unwrap();
+    let report = poll(|| invalidation.try_take());
+    assert_eq!(server.revision(), report.revision);
+    assert!(old.is_stale(server.revision()));
+    assert!(!unaffected.is_stale(server.revision()));
+
+    let mut reload = server.reload::<BytesLoader>("a.txt", true).unwrap();
+    let loaded = poll(|| reload.try_take());
+    assert_eq!(server.revision(), loaded.revision);
+    assert_eq!(loaded.handle.as_slice(), b"alpha");
+    assert!(!loaded.is_stale(server.revision()));
+
+    let mut clear = server
+        .run(|assets| {
+            assets.clear_cache();
+            assets.revision()
+        })
+        .unwrap();
+    let revision = poll(|| clear.try_take());
+    assert_eq!(server.revision(), revision);
+    assert!(loaded.is_stale(revision) && unaffected.is_stale(revision));
+    assert!(
+        matches!(clear.try_take(), Some(Err(error)) if error.kind() == AssetErrorKind::Cancelled)
+    );
+}
 #[test]
 fn bytes_loader_works_through_the_async_worker() {
     let mut server = AssetServer::new();
