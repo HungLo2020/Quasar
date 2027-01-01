@@ -267,6 +267,11 @@ impl AssetServer {
     /// prefixes win; duplicate prefixes are rejected. Mount a
     /// [`LayeredSource`] to have several sources at one prefix, and use
     /// [`remount`](Self::remount) to change it later.
+    ///
+    /// Cached assets that come from the new source now, or were made from its
+    /// files, are dropped; handles to them stay as they are.
+    /// [`remount`](Self::remount) also works at a new prefix, and says which
+    /// ones they were.
     pub fn mount(
         &mut self,
         prefix: impl AsRef<str>,
@@ -282,7 +287,9 @@ impl AssetServer {
                 ),
             ));
         }
+        let old = self.mounts.clone();
         self.insert_mount(prefix, source);
+        self.drop_moved(&old);
         Ok(())
     }
     fn insert_mount(&mut self, prefix: Option<AssetPath>, source: SharedSource) {

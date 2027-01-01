@@ -368,6 +368,48 @@ fn a_changed_stack_reloads_only_what_it_touches() {
     assert!(server.layers("nothing here").is_none());
 }
 
+/// A page with a picture from a pack.
+struct PageLoader;
+impl AssetLoader for PageLoader {
+    type Asset = Texture;
+    fn load(&self, context: &LoadContext<'_>) -> Result<Texture, AssetError> {
+        let (_, picture) = context.read_relative("packs/b.png", 1000)?;
+        Ok(Texture(text(&picture).to_owned()))
+    }
+}
+
+#[test]
+fn a_mount_over_part_of_another_reloads_what_it_covers() {
+    let base = source("base", &["page", "packs/b.png", "packs/c.png", "x"]);
+    let mut server = AssetServer::new();
+    server.register(BytesLoader).register(PageLoader);
+    server.mount("", base).unwrap();
+    let files = ["packs/b.png", "packs/c.png", "x"];
+    let old = files.map(|f| server.load::<BytesLoader>(f).unwrap());
+    let page = server.load::<PageLoader>("page").unwrap();
+    let revision = server.revision();
+
+    // Nothing that is loaded comes from there.
+    server.mount("sounds", source("s", &["hit.ogg"])).unwrap();
+    assert_eq!(server.revision(), revision);
+    // Refused, so nothing changes.
+    let again = server.mount("sounds", source("s2", &["hit.ogg"]));
+    assert_eq!(again.unwrap_err().kind(), AssetErrorKind::DuplicateMount);
+    assert_eq!(server.revision(), revision);
+
+    server
+        .mount("packs", source("over", &["b.png", "c.png"]))
+        .unwrap();
+    assert_eq!(server.revision(), revision + 1);
+    assert!(!server.is_cached("page"), "it was made from one of them");
+    assert_eq!(server.load::<PageLoader>("page").unwrap().0, "over");
+    let now = files.map(|f| server.load::<BytesLoader>(f).unwrap());
+    assert_eq!([0, 1, 2].map(|i| text(&now[i])), ["over", "over", "base"]);
+    assert_eq!((text(&old[0]), &*page.0), ("base", "base"), "handles stay");
+    assert_ne!(old[0].id(), now[0].id());
+    assert_eq!(old[2].id(), now[2].id());
+}
+
 #[test]
 fn assets_follow_their_dependencies_across_a_remount() {
     let base = Layer::new("base", source("base", &["a.png", "b.png", "b.png.meta"]));
