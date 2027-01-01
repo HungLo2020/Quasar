@@ -93,6 +93,9 @@ println!("{} {}", nearby.wait()?, paths.wait()?);
   error instead of a deadlock. Use dependencies or a scope.
 - Dropping the pool cancels its jobs and doesn't wait for them. Call `shutdown` first if they
   must finish, or `shutdown_cancelling` to cancel them and wait until its threads are gone.
+  Finished workers of dropped pools are joined when another pool is created or dropped;
+  their thread resources may remain reserved until then. Use explicit shutdown at a
+  lifecycle boundary when those resources need to be reclaimed before continuing.
 
 ## Long work in the background
 

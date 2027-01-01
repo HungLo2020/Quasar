@@ -39,6 +39,8 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
     /// Threads on the list by the name of their pool.
     fn left(name: &str) -> usize {
         let left = LEFT.lock().unwrap();
@@ -51,19 +53,26 @@ mod tests {
         let pool = JobPool::new(JobPoolConfig::new(2, 4).name("left-busy")).unwrap();
         let (started, has_started) = mpsc::channel();
         let (go_on, waits) = mpsc::channel::<()>();
-        let job = pool.spawn(move |_| {
-            started.send(()).unwrap();
-            waits.recv().unwrap();
-            Ok::<_, std::convert::Infallible>(())
-        });
-        has_started.recv().unwrap();
+        let job = pool
+            .spawn(move |_| {
+                started.send(()).unwrap();
+                waits.recv_timeout(TIMEOUT)
+                    .expect("pool drop did not return");
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .unwrap();
+        has_started
+            .recv_timeout(TIMEOUT)
+            .expect("worker did not start");
         drop(pool);
         assert!(left("left-busy") > 0, "its job still runs");
-        go_on.send(()).unwrap();
+        go_on
+            .send(())
+            .expect("worker stopped before pool drop returned");
         drop(job);
         let start = Instant::now();
         while left("left-busy") > 0 {
-            assert!(start.elapsed() < Duration::from_secs(10), "never joined");
+            assert!(start.elapsed() < TIMEOUT, "never joined");
             thread::sleep(Duration::from_millis(1));
             drop(JobPool::manual());
         }
@@ -75,16 +84,20 @@ mod tests {
         let own = Arc::clone(&pool);
         let (go_on, waits) = mpsc::channel::<()>();
         let job = pool.spawn(move |_| {
-            waits.recv().unwrap();
+            waits.recv_timeout(TIMEOUT)
+                .expect("last pool reference was not released");
             drop(own);
             Ok::<_, std::convert::Infallible>(())
         });
         drop(pool);
         go_on.send(()).unwrap();
-        job.unwrap().wait().unwrap();
+        job.unwrap()
+            .wait_timeout(TIMEOUT)
+            .expect("dropping the pool on its own worker did not return")
+            .unwrap();
         let start = Instant::now();
         while left("left-own") > 0 {
-            assert!(start.elapsed() < Duration::from_secs(10), "never joined");
+            assert!(start.elapsed() < TIMEOUT, "never joined");
             thread::sleep(Duration::from_millis(1));
             drop(JobPool::manual());
         }
