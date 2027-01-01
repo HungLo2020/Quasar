@@ -146,6 +146,7 @@ pub struct CodePanels {
     term_rect: Option<quasar_ui::Rect>,
     /// Scrolling over the terminal: for a program in it, and through its
     /// history.
+    #[cfg(feature = "terminal")]
     term_wheel: [quasar_ui::WheelSteps; 2],
     /// Status shown in the workbench status line.
     pub status: Option<String>,
@@ -169,6 +170,7 @@ impl Default for CodePanels {
             clipboard: None,
             code_rect: None,
             term_rect: None,
+            #[cfg(feature = "terminal")]
             term_wheel: Default::default(),
             status: None,
             build_seen: String::new(),
