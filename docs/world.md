@@ -161,14 +161,21 @@ if let Some(result) = handle.try_take() {
 worker.flush()?;
 ```
 
-- A load always sees earlier saves, even if they haven't reached the disk.
+- A load sees waiting saves even before they reach the disk. If an attempted write
+  fails, the worker reports the failure and subsequent loads may see the previous
+  stored contents.
 - Saving the same cell again before it is written replaces the waiting write. Loads go
   before writes. Use `WorkerOptions::ORDERED` if the store needs every write in order.
-- After `flush`, or `sync` on the store itself, what was saved and deleted also survives a
-  power cut. Windows and some network drives decide themselves when a new file's name is
-  on the disk, so there the last files can still be missing.
-- Failed writes are collected in `take_errors`, and `flush` returns the first one. If
-  `flush` itself couldn't finish, the next one tries again.
+- A successful `flush`, or `sync` on the store itself, makes completed operations durable
+  when the store and filesystem support the necessary barriers. Windows and some network
+  drives decide themselves when a new file's name is on the disk, so there the last
+  files can still be missing.
+- Failed writes, deletes and syncs are collected in `take_errors`. Its entries for a
+  store-wide sync failure have an empty level name and a default cell, not a specific
+  chunk. `flush` returns the first error since the last drain, even if a later barrier
+  succeeds. A new flush retries the store's sync, not failed cell writes: callers must
+  retain the newest unsaved values (or deletes) and resubmit them. Do not treat a drained
+  error list or a subsequent successful flush as proof that failed writes were saved.
 - `save_value` keeps the value too, so loading it back soon needs no decoding.
 - `prefetch` starts loading many cells. `read_now` reads on the calling thread and can
   be used from several threads at once.

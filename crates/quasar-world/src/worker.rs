@@ -603,7 +603,9 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
         self.with_store(move |store| store.cells(&owned))
     }
 
-    /// Failed writes since the last call, oldest first.
+    /// Failed writes, deletes and syncs since the last call, oldest first.
+    /// A store-wide sync error uses an empty level and `Cell::default()`.
+    /// Draining these errors does not retry failed writes or retain their payloads.
     pub fn take_errors(&self) -> Vec<(String, Cell, StoreError)> {
         std::mem::take(&mut self.lock().errors)
     }
