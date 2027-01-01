@@ -1822,3 +1822,94 @@ fn friends_find_each_other_without_an_address() {
     assert_eq!(friends.problem(), Some("That game is over."));
     assert!(!friends.is_looking());
 }
+
+/// A consumer with code-owned entities and no Scenes plugin, as in the module example.
+fn code_owned_game() -> App {
+    let mut app = App::new();
+    app.add_plugins((ComponentsPlugin, MultiplayerPlugin::default()));
+    app.register_component::<Health>();
+    app
+}
+
+fn replica_healths(world: &mut World) -> Vec<(u32, u32)> {
+    let mut q = world.query_filtered::<(&NetworkId, &Health), With<Replica>>();
+    let mut ids: Vec<_> = q.iter(world).map(|(id, health)| (id.0, health.0)).collect();
+    ids.sort_unstable();
+    ids
+}
+
+fn code_host(health: &[u32]) -> App {
+    let mut host = code_owned_game();
+    for &value in health {
+        host.world_mut()
+            .spawn((Shared::default(), Health(value), Transform::default()));
+    }
+    host
+}
+
+#[derive(Resource, Default)]
+struct EndedGames(Vec<String>);
+
+fn note_endings(mut ended: MessageReader<MultiplayerEnded>, mut log: ResMut<EndedGames>) {
+    log.0.extend(ended.read().map(|event| event.why.clone()));
+}
+
+#[test]
+fn a_code_owned_game_can_clear_its_old_replicas_and_rejoin_on_the_same_app() {
+    let mut first = Party::new(LinkConditions::default(), code_host(&[101, 102]));
+    let mut client = code_owned_game();
+    client
+        .init_resource::<EndedGames>()
+        .add_systems(FixedTick, note_endings);
+    let guest = first.join("ann", client);
+    first.arrive();
+    first.run(10);
+    let world = first.world(guest);
+    let local = world.spawn(Health(999)).id();
+    let old = replica_healths(world);
+    assert_eq!(
+        old.iter()
+            .map(|(_, h)| *h)
+            .collect::<std::collections::BTreeSet<_>>(),
+        std::collections::BTreeSet::from([101, 102])
+    );
+    assert_eq!(old.len(), 2);
+    first.world(0).resource_mut::<Multiplayer>().leave();
+    first.run(30);
+    let world = first.world(guest);
+    assert_eq!(world.resource::<EndedGames>().0, ["the host left"]);
+    assert_eq!(*world.resource::<Role>(), Role::Standalone);
+    // The engine keeps the previous scene until the game closes it;
+    // this game owns its entities in code, not in a scene file.
+    assert_eq!(replica_healths(world), old);
+    let mut q = world.query_filtered::<Entity, With<Replica>>();
+    let gone: Vec<_> = q.iter(world).collect();
+    for entity in &gone {
+        world.despawn(*entity);
+    }
+    for (id, _) in old {
+        assert_eq!(world.resource::<NetworkIds>().get(NetworkId(id)), None);
+    }
+    let client = first.apps.pop().unwrap();
+    drop(first);
+    let mut second = Party::new(LinkConditions::default(), code_host(&[201]));
+    let guest = second.join("ann", client);
+    second.arrive();
+    second.run(30);
+    let world = second.world(guest);
+    assert_eq!(*world.resource::<Role>(), Role::Client);
+    assert!(world.resource::<Multiplayer>().is_joined());
+    assert!(!world.resource::<Multiplayer>().is_joining());
+    assert_eq!(world.resource::<Multiplayer>().problem(), None);
+    assert_eq!(world.resource::<EndedGames>().0, ["the host left"]);
+    assert_eq!(world.get::<Health>(local), Some(&Health(999)));
+    let seen = replica_healths(world);
+    assert_eq!(seen.iter().map(|(_, h)| *h).collect::<Vec<_>>(), [201]);
+    let new = world
+        .resource::<NetworkIds>()
+        .get(NetworkId(seen[0].0))
+        .unwrap();
+    assert!(!gone.contains(&new));
+    assert_eq!(world.get::<Health>(new), Some(&Health(201)));
+    assert!(world.resource::<NetworkIds>().duplicates().is_empty());
+}
