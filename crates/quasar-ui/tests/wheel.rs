@@ -292,7 +292,7 @@ fn changing_list_targets_does_not_transfer_fractional_rows() {
             false,
         );
         let item = LayoutItem::size(Length::fixed(100.0), Length::Fill);
-        let a = ui.add_child(root, list(), item.clone()).unwrap();
+        let a = ui.add_child(root, list(), item).unwrap();
         let b = ui.add_child(root, list(), item).unwrap();
         ui.layout(VIEW, 1.0, Edges::ZERO, &MonospaceMeasure);
         let center = |id| {
