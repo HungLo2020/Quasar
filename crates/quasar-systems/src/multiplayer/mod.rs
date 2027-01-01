@@ -192,6 +192,9 @@ impl Plugin for MultiplayerPlugin {
                 problem: None,
                 tick: 0,
                 role: Role::Standalone,
+                left: LastGame::default(),
+                clear: false,
+                stale: false,
             })
             .add_message::<PlayerJoined>()
             .add_message::<PlayerLeft>()
@@ -235,7 +238,9 @@ pub struct PlayerLeft {
 }
 
 /// The game we joined is over, or we could not join (a message). What was
-/// there stays as it is: close the scene and go back to the menu.
+/// there stays as it is, to be looked at: close the scene and go back to the
+/// menu. A game without [`Scenes`](crate::scenes::Scenes) calls
+/// [`Multiplayer::clear_last_game`].
 #[derive(Message, Clone, Debug, PartialEq, Eq)]
 pub struct MultiplayerEnded {
     pub why: String,
@@ -269,6 +274,27 @@ pub struct Multiplayer {
     tick: u32,
     /// What the app's role is to be.
     role: Role,
+    /// What is still here of games that we joined before.
+    left: LastGame,
+    /// It is to go.
+    clear: bool,
+    /// What waits to be sent was meant for a game that is over.
+    stale: bool,
+}
+
+/// What hosts put here, in games that are over.
+#[derive(Default)]
+struct LastGame(Vec<(NetworkId, Entity)>);
+
+impl LastGame {
+    /// Takes it away, but for what the game made its own.
+    fn clear(&mut self, world: &mut World) {
+        for (id, entity) in self.0.drain(..) {
+            if world.get::<NetworkId>(entity) == Some(&id) {
+                world.despawn(entity);
+            }
+        }
+    }
 }
 
 impl Multiplayer {
@@ -357,17 +383,35 @@ impl Multiplayer {
     }
 
     /// Ends playing together: a host sends everyone home and plays on, who
-    /// joined is out.
+    /// joined is out. What the host had put here stays until the game closes
+    /// its scene, calls [`clear_last_game`](Self::clear_last_game), or is let
+    /// into another one.
     pub fn leave(&mut self) {
+        self.stale |= !self.is_alone();
         match std::mem::replace(&mut self.side, Side::Alone) {
             Side::Alone => {}
             Side::Host(mut host) => host.close(),
-            Side::Joined(mut joined) => joined.close(),
+            Side::Joined(mut joined) => {
+                joined.close();
+                self.left.0.extend(joined.take_entities());
+            }
         }
         self.players.clear();
         self.me = PlayerId::HOST;
         self.port = None;
         self.role = Role::Standalone;
+    }
+
+    /// Takes away every entity that is still here from games we joined and
+    /// that are over, our own player in them too, before the next tick. Call
+    /// it on the way back to the menu, or before hosting.
+    ///
+    /// Everything else stays: entities the game made itself, and shared
+    /// resources. To keep something of the host's, take off its
+    /// [`NetworkId`] and [`Replica`]. Joining another game does this by
+    /// itself as soon as its host lets us in.
+    pub fn clear_last_game(&mut self) {
+        self.clear = true;
     }
 
     /// Whether nobody else can play.
@@ -537,6 +581,12 @@ fn receive(world: &mut World) {
         if *world.resource::<Role>() != m.role && m.role_is_ours(*world.resource::<Role>()) {
             world.insert_resource(m.role);
         }
+        if std::mem::take(&mut m.stale) {
+            world.resource_mut::<Outbox>().0.clear();
+        }
+        if std::mem::take(&mut m.clear) {
+            m.left.clear(world);
+        }
         match &mut m.side {
             Side::Alone => {
                 world.resource_mut::<Outbox>().0.clear();
@@ -547,7 +597,7 @@ fn receive(world: &mut World) {
                 None
             }
             Side::Joined(joined) => joined
-                .receive(world, now, &mut m.players, &mut m.me)
+                .receive(world, now, &mut m.players, &mut m.me, &mut m.left)
                 .err()
                 .inspect(|why| {
                     m.leave();

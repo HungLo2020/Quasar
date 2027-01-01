@@ -112,14 +112,28 @@ show. `leave()` ends the session.
 When the host leaves, players get a `MultiplayerEnded` message. The host gets
 `PlayerJoined` and `PlayerLeft`, and can remove someone with `kick`.
 
-On the joining computer the last game's entities stay after a connection ends,
-so the game can show its final scene until it returns to the menu. Close that
-scene before joining again. If you create shared entities in code instead of
-using `Scenes`, your game's teardown must also dispose of the old session's
-entities and resources before reusing the same `App`. This includes the local
-player and its predictions, not just entities marked `Replica`: a new host
-may use the same network IDs for different things. Preserve unrelated local
-state, and start the next join only after the old session's teardown.
+On the joining computer everything stays as it was when the session ends, so you can
+show the last moment behind a message. To go back to the menu, close the scene. If
+your shared entities come from code and not from `Scenes`, call `clear_last_game`:
+
+<!-- sample: app.add_systems(FixedTick, back_to_the_menu); -->
+```rust
+fn back_to_the_menu(
+    mut ended: MessageReader<MultiplayerEnded>,
+    mut multiplayer: ResMut<Multiplayer>,
+) {
+    if ended.read().count() > 0 {
+        multiplayer.clear_last_game();
+    }
+}
+```
+
+It removes what the host had put there, including the local player, and leaves your
+own entities alone. Shared resources keep their last value; reset them yourself if
+the menu needs that. To keep one of the host's entities, remove its `NetworkId` and
+`Replica` first. When you join another game, the entities of the last one are removed
+as soon as the new host lets you in. Hosting removes nothing, so call
+`clear_last_game` before you host a new game.
 
 By default up to 8 can play, including the host. Change
 `MultiplayerSettings::most`.
