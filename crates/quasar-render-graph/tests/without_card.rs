@@ -1,5 +1,6 @@
 //! Drawing code of a game, tested on a computer without a graphics card.
 use quasar_frame::*;
+use quasar_render_graph::passes::*;
 use quasar_render_graph::*;
 use vulkanic_gal::*;
 
@@ -225,4 +226,130 @@ fn it_has_the_features_that_a_game_asks_for() {
     assert!(!drawn(Features::empty()));
     assert!(!drawn(own), "the adapter allows no texture at all");
     assert!(drawn(Features::RG11B10UFLOAT_RENDERABLE | own));
+}
+
+const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+const RGBA: TextureFormat = TextureFormat::Rgba8Unorm;
+
+fn depth_pass() -> GamePass {
+    GamePass::new(
+        "depth",
+        PassShader::wgsl(
+            "@fragment fn fs() -> @builtin(frag_depth) f32 { return 0.25; }",
+            "fs",
+        ),
+    )
+    .depth("land", CompareFunction::Less)
+}
+
+fn depth_desc(pass: GamePass) -> GamePassesDesc {
+    GamePassesDesc {
+        externals: vec![
+            PassExternal::new("land", DEPTH),
+            PassExternal::new("other", DEPTH),
+            PassExternal::new("color", RGBA),
+        ],
+        passes: vec![pass],
+        ..Default::default()
+    }
+}
+
+/// Description errors do not need the GPU pixel test to catch them.
+#[test]
+fn depth_pass_descriptions_are_checked_without_a_graphics_card() {
+    let gpu = Gpu::without_card().unwrap();
+    let pass = depth_pass();
+    GamePasses::new(&gpu, depth_desc(pass.clone())).unwrap();
+    let rejects = |pass, expected: &str| {
+        let message = match GamePasses::new(&gpu, depth_desc(pass)) {
+            Ok(_) => panic!("accepted: {expected}"),
+            Err(e) => e.to_string(),
+        };
+        assert!(message.contains(expected), "{message}");
+    };
+    rejects(
+        pass.clone().depth("color", CompareFunction::Less),
+        "no depth format",
+    );
+    rejects(
+        pass.clone().depth("missing", CompareFunction::Less),
+        "is named `missing`",
+    );
+    rejects(
+        pass.clone().within(PassFormats {
+            colors: vec![],
+            depth: Some(TextureFormat::Depth24PlusStencil8),
+            samples: 1,
+        }),
+        "have the depth that it writes",
+    );
+    rejects(
+        GamePass::step("clear").depth("land", CompareFunction::Less),
+        "without a program",
+    );
+    let reads = GamePass::new(
+        "feedback",
+        PassShader::wgsl(
+            "@group(0) @binding(0) var d: texture_depth_2d;
+            @fragment fn fs() -> @builtin(frag_depth) f32 {
+                return textureLoad(d, vec2<i32>(0, 0), 0);
+            }",
+            "fs",
+        ),
+    )
+    .texture(0, 0, "land", PassSampler::NEAREST)
+    .depth("land", CompareFunction::Less);
+    rejects(reads, "reads the depth it writes");
+}
+
+/// A live graph must continue to address a depth external by name when a
+/// replacement changes the external order, and retain the old graph if the
+/// replacement is rejected.
+#[test]
+fn depth_externals_are_kept_by_name_when_passes_change() {
+    let gpu = Gpu::without_card().unwrap();
+    let size = (16, 8);
+    let texture = texture_2d(
+        &gpu.device,
+        "land",
+        size.0,
+        size.1,
+        DEPTH,
+        TextureUsages::RENDER_ATTACHMENT,
+    )
+    .unwrap();
+    let view = texture.create_view(&Default::default());
+    let mut desc = depth_desc(depth_pass());
+    let mut passes = GamePasses::new(&gpu, desc.clone()).unwrap();
+    let run = |passes: &mut GamePasses, name: &str| {
+        let commands = passes.run(&gpu, size, &[(name, &view)]).unwrap();
+        gpu.queue.submit([commands]);
+        gpu.wait().unwrap();
+        assert_eq!(passes.render_passes(), 1);
+    };
+    let missing = |passes: &mut GamePasses| {
+        let message = match passes.run(&gpu, size, &[("other", &view)]) {
+            Ok(_) => panic!("the depth external was not required"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            message.contains("external `land` was not given"),
+            "{message}"
+        );
+    };
+    missing(&mut passes);
+    run(&mut passes, "land");
+    desc.externals.swap(0, 1);
+    passes.set_passes(&gpu, desc.clone(), None).unwrap();
+    missing(&mut passes);
+    run(&mut passes, "land");
+
+    let mut bad = desc.clone();
+    bad.passes[0] = depth_pass().depth("color", CompareFunction::Less);
+    assert!(passes.set_passes(&gpu, bad, None).is_err());
+    run(&mut passes, "land");
+
+    desc.passes[0] = depth_pass().depth("other", CompareFunction::Always);
+    passes.set_passes(&gpu, desc, None).unwrap();
+    run(&mut passes, "other");
 }
