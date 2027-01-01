@@ -20,11 +20,15 @@
 //! pictures.end_frame();
 //! # Ok::<(), quasar_jobs::JobError>(())
 //! ```
+//!
+//! [`pack`] and [`Packer`] find places for pictures of different sizes in one
+//! texture.
 #![forbid(unsafe_code)]
 #[cfg(feature = "files")]
 mod decode;
 #[cfg(feature = "files")]
 mod loader;
+mod pack;
 #[cfg(feature = "packed")]
 mod packed;
 mod pixels;
@@ -35,6 +39,7 @@ mod shrink;
 pub use decode::{can_read, decode, size};
 #[cfg(feature = "files")]
 pub use loader::{Picture, PictureConfig, PictureLoader, PictureState, PictureStats};
+pub use pack::{PackError, PackOptions, Packed, Packer, pack};
 #[cfg(feature = "packed")]
 pub use packed::{PackedFormat, PackedPicture};
 pub use pixels::{PictureError, Pixels};

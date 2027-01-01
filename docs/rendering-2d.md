@@ -123,6 +123,46 @@ Other fields of a sheet:
 To build a sheet visually, use the [editor](editor.md). Sheets and pictures
 that change while the game runs are reloaded.
 
+### One sheet from many pictures
+
+Many small pictures draw faster if they share one texture. This example packs
+pictures of any sizes into one, and writes the sheet file with their `areas`:
+
+```sh
+cargo run -p quasar-pictures --example sheet -- assets/icons.png apple.png sword.png chest.png
+```
+
+Frame 1 of `icons.sprites.json` is then the sword. To do the same in your own code,
+ask `pack` (feature `pictures`) for the places:
+
+```rust
+use quasar::pictures::{PackOptions, pack};
+
+let sizes = [(16, 16), (48, 20), (8, 32)];
+let options = PackOptions { padding: 1, ..Default::default() };
+let sheet = pack(&sizes, &options)?;
+println!("a texture of {:?}", sheet.size);
+for (size, place) in sizes.iter().zip(&sheet.places) {
+    println!("{size:?} at {place:?}");
+}
+```
+
+It only says where each one goes. Copying the pixels is up to you, and the example
+shows how.
+
+- `padding` is free space around each picture. Repeat the picture's edge there, or
+  smooth drawing mixes it with its neighbors.
+- `align` makes places multiples of a number. With `1 << n`, pictures stay apart in
+  the first `n` mip levels.
+- `max` is the most that the texture may be wide and high, 8192 by default.
+- If something has no place, you get a `PackError` with the numbers of those pictures,
+  and never a sheet without them.
+- The same sizes and options give the same places every time.
+
+If pictures arrive while the game runs, use a `Packer`. It has a fixed size, each
+`insert` takes the next free place, and what has a place keeps it. When it answers
+`None`, start a second one. Glyphs are packed this way too.
+
 ### Events in a clip
 
 `events` maps a position in `frames`, counted from 0, to a name. When the clip

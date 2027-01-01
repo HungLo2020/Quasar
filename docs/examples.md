@@ -50,6 +50,7 @@ for the editor's tests ([guide](editor.md)). To start a game, use
 | [hello.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar/examples/hello.rs) | The smallest app: three balls that bounce, printed as text without a window | `cargo run -p quasar --features tools --example hello` |
 | [own_loop.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-runtime/examples/own_loop.rs) | A game with its own loop and data that drives the runtime | `cargo run -p quasar-runtime --example own_loop` |
 | [framebuffer.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-2d/examples/framebuffer.rs) | Showing a software-rendered image | `cargo run -p quasar-render-2d --features native --example framebuffer` |
+| [sheet.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-pictures/examples/sheet.rs) | Packing pictures of different sizes into one sprite sheet | `cargo run -p quasar-pictures --example sheet -- OUT.png PICTURE...` |
 | [with_2d.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-3d/examples/with_2d.rs) | 3D and 2D in one frame, with your own window loop | `cargo run -p quasar-render-3d --example with_2d` |
 | [net_duel.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-net/examples/net_duel.rs) | Two players over the network, without the ECS | `cargo run -p quasar-net --example net_duel` |
 

@@ -1,6 +1,7 @@
 use crate::layout::{FontId, Glyph, TextLayout};
 use crate::{TextEngine, TextError, TextResult};
 use cosmic_text::{CacheKey, CacheKeyFlags, SubpixelBin, SwashCache, SwashContent, Weight};
+use quasar_pictures::Packer;
 use std::collections::{HashMap, HashSet};
 
 /// Stable key for a rasterized glyph at a specific size, weight and subpixel
@@ -169,9 +170,7 @@ pub struct AtlasPage {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub version: u64,
-    shelf_x: u32,
-    shelf_y: u32,
-    shelf_height: u32,
+    room: Packer,
 }
 
 impl AtlasPage {
@@ -181,9 +180,7 @@ impl AtlasPage {
             height: config.size,
             rgba: vec![0; (config.size * config.size * 4) as usize],
             version: 0,
-            shelf_x: config.padding,
-            shelf_y: config.padding,
-            shelf_height: 0,
+            room: Packer::new(config.size, config.size),
         }
     }
 }
@@ -200,7 +197,7 @@ pub struct AtlasEntry {
     pub color: bool,
 }
 
-/// CPU-only shelf glyph atlas. It owns no GPU object; callers can upload changed
+/// CPU-only glyph atlas. It owns no GPU object; callers can upload changed
 /// pages once per frame or use the optional `quasar-render-2d` GPU adapter.
 #[derive(Clone, Debug)]
 pub struct GlyphAtlas {
@@ -293,16 +290,7 @@ impl GlyphAtlas {
         loop {
             if let Some(page_index) = self.pages.len().checked_sub(1) {
                 let page = &mut self.pages[page_index];
-                if page.shelf_x + width > page.width {
-                    page.shelf_y += page.shelf_height;
-                    page.shelf_x = padding;
-                    page.shelf_height = 0;
-                }
-                if page.shelf_y + height <= page.height {
-                    let x = page.shelf_x;
-                    let y = page.shelf_y;
-                    page.shelf_x += width;
-                    page.shelf_height = page.shelf_height.max(height);
+                if let Some((x, y)) = page.room.insert(width, height) {
                     self.changes += 1;
                     page.version = self.changes;
                     write_glyph(page, glyph, x + padding, y + padding);
