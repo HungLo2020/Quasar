@@ -272,3 +272,124 @@ fn without_it_only_held_drags_work() {
     t.key(UiKey::Next);
     assert_eq!(t.ui.focused(), Some(t.button));
 }
+
+/// The drop carries the original record ID, not the current contents of the
+/// source widget. Assert the full identity and exactly one drop.
+fn assert_payload_drop(
+    events: &[UiEvent],
+    source: NodeId,
+    target: NodeId,
+    payload: DragPayload,
+    carried: bool,
+) {
+    let actual: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            UiEvent::Dropped {
+                source,
+                target,
+                payload,
+                carried,
+                ..
+            } => Some((*source, *target, *payload, *carried)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(actual, [(source, Some(target), payload, carried)]);
+    assert!(!is_cancelled(events));
+}
+
+#[test]
+fn a_click_carry_keeps_its_payload_when_the_source_is_refreshed() {
+    let mut t = table();
+    let original = DragPayload::new(CARD, 0);
+    let replacement = DragPayload::new(CARD, 42);
+    t.click(20.0, Primary);
+    assert!(t.ui.drag().unwrap().carried);
+    assert_eq!(t.ui.drag().unwrap().payload, original);
+    t.ui.set_drag_source(t.cards[0], Some(replacement)).unwrap();
+    let events = t.click(140.0, Primary);
+    assert_payload_drop(&events, t.cards[0], t.places[2], original, true);
+    assert!(t.ui.drag().is_none());
+
+    // The refresh took effect for the next pickup, not for the active drag.
+    t.click(20.0, Primary);
+    assert_eq!(t.ui.drag().unwrap().payload, replacement);
+    let events = t.click(140.0, Primary);
+    assert_payload_drop(&events, t.cards[0], t.places[2], replacement, true);
+}
+
+#[test]
+fn a_held_drag_keeps_its_payload_when_the_source_is_refreshed() {
+    let mut t = table();
+    let original = DragPayload::new(CARD, 0);
+    t.go(20.0);
+    t.button(Primary, true);
+    t.go(140.0);
+    assert!(!t.ui.drag().unwrap().carried);
+    assert_eq!(t.ui.drag().unwrap().payload, original);
+    t.ui.set_drag_source(t.cards[0], Some(DragPayload::new(CARD, 42)))
+        .unwrap();
+    let events = t.button(Primary, false).events;
+    assert_payload_drop(&events, t.cards[0], t.places[2], original, false);
+    assert!(t.ui.drag().is_none());
+}
+
+#[test]
+fn a_keyboard_carry_keeps_its_payload_when_the_source_is_refreshed() {
+    let mut t = table();
+    let original = DragPayload::new(CARD, 0);
+    t.ui.focus(Some(t.cards[0]));
+    t.key(UiKey::Activate);
+    assert_eq!(t.ui.drag().unwrap().payload, original);
+    t.ui.set_drag_source(t.cards[0], Some(DragPayload::new(CARD, 42)))
+        .unwrap();
+    t.key(UiKey::Right);
+    let events = t.key(UiKey::Activate);
+    assert_payload_drop(&events, t.cards[0], t.places[1], original, true);
+    assert!(t.ui.drag().is_none());
+}
+
+#[test]
+fn removing_a_drag_source_cancels_once_and_does_not_pick_up_its_replacement() {
+    let original = DragPayload::new(CARD, 0);
+    let replacement = DragPayload::new(CARD, 42);
+    // Both held and click carry must cancel if the source disappears.
+    for carried in [true, false] {
+        let mut t = table();
+        let source = t.cards[0];
+        t.go(20.0);
+        t.button(Primary, true);
+        if carried {
+            t.button(Primary, false);
+        } else {
+            t.go(140.0);
+        }
+        assert_eq!(t.ui.drag().unwrap().carried, carried);
+        assert_eq!(t.ui.drag().unwrap().payload, original);
+        t.ui.remove(source).unwrap();
+        let size = LayoutItem::size(Length::fixed(40.0), Length::fixed(40.0));
+        let new = t.ui.add_child(t.places[0], Widget::Spacer, size).unwrap();
+        t.ui.set_drag_source(new, Some(replacement)).unwrap();
+        let events = t.send(&[]).events;
+        let cancelled: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                UiEvent::DragCancelled { source, payload } => Some((*source, *payload)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cancelled, [(source, original)]);
+        assert!(drops(&events).is_empty());
+        assert!(t.ui.drag().is_none());
+        assert!(!is_cancelled(&t.send(&[]).events));
+        if !carried {
+            assert!(drops(&t.button(Primary, false).events).is_empty());
+        }
+        assert!(drops(&t.click(140.0, Primary)).is_empty());
+        t.click(20.0, Primary);
+        assert_eq!(t.ui.drag().unwrap().payload, replacement);
+        let events = t.click(140.0, Primary);
+        assert_payload_drop(&events, new, t.places[2], replacement, true);
+    }
+}
