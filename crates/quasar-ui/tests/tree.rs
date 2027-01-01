@@ -464,6 +464,30 @@ fn dragging_proposes_a_move() {
 }
 
 #[test]
+fn removed_items_are_not_dragged_or_selected() {
+    for ids in [&["door"][..], &["door", "lamp"]] {
+        let mut page = Page::new(synced(house()));
+        let ids = ids.iter().map(|id| (*id).to_owned());
+        page.list.selection_mut().set(ids.clone());
+        page.at(100.0, 70.0, true, true);
+        page.at(100.0, 30.0, true, false);
+        page.news.clear();
+        let left: Vec<_> = ids.filter(|id| id != "door").collect();
+        // From outside, without a refresh in between.
+        let items = house().into_iter().filter(|item| item.id != "door");
+        assert!(page.list.tree_mut().sync(items));
+        page.at(100.0, 30.0, false, false);
+        match &page.news[..] {
+            [TreeEvent::DragCancelled] => assert!(left.is_empty()),
+            [TreeEvent::Dropped { to: Some(to), .. }] => assert_eq!(to.ids, left),
+            other => panic!("{other:?}"),
+        }
+        let selected: Vec<_> = page.list.selection().iter().cloned().collect();
+        assert_eq!(selected, left);
+    }
+}
+
+#[test]
 fn a_screen_reader_hears_levels() {
     let page = Page::new(synced(house()));
     let tree = page.ui.access_tree();

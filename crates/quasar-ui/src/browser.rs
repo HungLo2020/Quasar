@@ -156,7 +156,7 @@ pub enum BrowserEvent<Id> {
     Dragging { ids: Vec<Id>, at: Vec2 },
     /// They were let go there. Where that is, is for the program to say.
     Dropped { ids: Vec<Id>, at: Vec2 },
-    /// Escape ended the drag.
+    /// Escape ended the drag, or none of the dragged records are left.
     DragCancelled,
 }
 
@@ -310,7 +310,8 @@ impl<Id: Clone + Ord> Browser<Id> {
     }
 
     /// Replaces the records. The same ids stay selected, and what the person
-    /// is looking at keeps its place; what is gone is no longer selected.
+    /// is looking at keeps its place; what is gone is no longer selected or
+    /// dragged.
     pub fn set_records(&mut self, records: impl IntoIterator<Item = Record<Id>>) {
         let old = std::mem::take(&mut self.records);
         self.records = records.into_iter().collect();
@@ -740,7 +741,6 @@ impl<Id: Clone + Ord> Browser<Id> {
                 ids,
             }];
         }
-        let dragged = self.list.dragged();
         let news = self.list.handle(ui, event);
         let ids = |rows: Vec<BrowserRow<Id>>| -> Vec<Id> {
             rows.iter().filter_map(of_record).cloned().collect()
@@ -762,7 +762,7 @@ impl<Id: Clone + Ord> Browser<Id> {
                     at,
                 },
                 ListEvent::Dropped { at, .. } => BrowserEvent::Dropped {
-                    ids: ids(dragged.clone()),
+                    ids: ids(self.list.dragged()),
                     at,
                 },
                 ListEvent::DragCancelled => BrowserEvent::DragCancelled,

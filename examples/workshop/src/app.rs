@@ -234,10 +234,6 @@ impl App {
     /// Shows what the vehicle is now.
     fn follow(&mut self) {
         self.tree.tree_mut().sync(self.vehicle.items());
-        let vehicle = &self.vehicle;
-        self.tree
-            .list_mut()
-            .forget(|id| vehicle.piece(*id).is_some());
         self.tree.list_mut().touch_all();
         self.show_fields();
     }

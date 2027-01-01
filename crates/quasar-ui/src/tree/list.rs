@@ -24,29 +24,18 @@ pub enum TreeEvent<Id> {
     /// A double-click, or Enter.
     Opened(Id),
     /// An item was opened or closed.
-    Folded {
-        id: Id,
-        open: bool,
-    },
+    Folded { id: Id, open: bool },
     /// An item was opened whose children have to be added
     /// ([`Tree::set_unloaded`]).
     Load(Id),
     /// The secondary button went down at `at`, in physical pixels.
-    Menu {
-        id: Option<Id>,
-        at: Vec2,
-    },
-    /// The selected items are dragged; `to` is where they would go.
-    Dragging {
-        to: Option<TreeMove<Id>>,
-        at: Vec2,
-    },
+    Menu { id: Option<Id>, at: Vec2 },
+    /// Items are dragged; `to` is where they would go.
+    Dragging { to: Option<TreeMove<Id>>, at: Vec2 },
     /// They were let go. [`Tree::move_to`] makes the move, or the program
     /// does it to its own data.
-    Dropped {
-        to: Option<TreeMove<Id>>,
-        at: Vec2,
-    },
+    Dropped { to: Option<TreeMove<Id>>, at: Vec2 },
+    /// Escape ended the drag, or none of the dragged items are left.
     DragCancelled,
 }
 
@@ -99,7 +88,8 @@ impl<Id: Clone + Ord> TreeList<Id> {
         &self.tree
     }
 
-    /// For any change; the next [`refresh`](Self::refresh) shows it.
+    /// For any change; the next [`refresh`](Self::refresh) shows it. Items
+    /// that are removed are no longer selected or dragged then.
     pub fn tree_mut(&mut self) -> &mut Tree<Id> {
         &mut self.tree
     }
@@ -139,14 +129,19 @@ impl<Id: Clone + Ord> TreeList<Id> {
     /// Removes an item with everything below it, also from the selection.
     pub fn remove(&mut self, id: &Id) -> Vec<Id> {
         let gone = self.tree.remove(id);
-        if !gone.is_empty() {
+        self.forget_lost();
+        gone
+    }
+
+    fn forget_lost(&mut self) {
+        if self.tree.take_lost() {
             self.list.forget(|id| self.tree.contains(id));
         }
-        gone
     }
 
     /// Gives the list the rows that changed in the tree.
     fn follow(&mut self) {
+        self.forget_lost();
         let (changes, touched) = self.tree.take_changes();
         match changes {
             RowChanges::None => {}
@@ -214,6 +209,7 @@ impl<Id: Clone + Ord> TreeList<Id> {
         event: &UiEvent,
         mut allow: impl FnMut(&Tree<Id>, &TreeMove<Id>) -> bool,
     ) -> Vec<TreeEvent<Id>> {
+        self.forget_lost();
         let mut news = Vec::new();
         for event in self.list.handle(ui, event) {
             match event {
@@ -276,7 +272,7 @@ impl<Id: Clone + Ord> TreeList<Id> {
 
     /// What letting go at `over` means.
     fn landing(&self, over: Option<&RowDrop<Id>>) -> Option<TreeMove<Id>> {
-        let over = over?;
+        let over = over.filter(|over| self.tree.contains(&over.id))?;
         let ids = self.tree.outermost(&self.list.dragged());
         let parent = self.tree.parent(&over.id).cloned();
         let next_of = |id: &Id| {

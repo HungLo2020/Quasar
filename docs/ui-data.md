@@ -75,7 +75,14 @@ program. For a gamepad, set `ListOptions::key_select` to `KeySelect::Toggle`:
 moving then selects nothing, and the button that activates adds or removes a row.
 
 A selection holds ids and not rows, so it survives sorting and filtering. After
-deleting records, call `forget` to drop those that no longer exist.
+deleting records, call `forget` to drop those that no longer exist. A `TreeList` and a
+`Browser` do that themselves.
+
+What is dragged is decided when the drag starts and goes by id too: renaming, sorting or
+filtering doesn't change it. If some of the dragged records are deleted meanwhile, the
+drag goes on with the rest, also if the one under the pointer was among them. If none
+are left, you get `DragCancelled` with the next event, and no `Dropped`. Whether a record
+may still be dropped somewhere is for you to check when it lands.
 
 `Selection` also works without a list, for example for units on a map. `click` takes the
 things in the order you show them, and `SelectKeys` says which keys add to it.

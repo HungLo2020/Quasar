@@ -69,6 +69,15 @@ impl Page {
         self.frame(input);
     }
 
+    fn hold(&mut self, at: Vec2, pressed: bool, down: bool) {
+        self.key(|input| {
+            input.pointer = Some(at);
+            input.primary_down = down;
+            input.primary_pressed = pressed;
+            input.primary_released = !down;
+        });
+    }
+
     fn click(&mut self, id: NodeId, set: impl Fn(&mut UiInput)) {
         let at = self.ui.rect(id).unwrap().center();
         let mut news = Vec::new();
@@ -256,6 +265,91 @@ fn new_records_keep_what_was_selected_and_in_view() {
     assert_eq!(page.selected(), [4_004], "it is off");
 }
 
+/// The browser with these selected, and the first one pressed. Returns where,
+/// and where to go for a drag.
+fn pressed(ids: &[u32]) -> (Page, Vec2, Vec2) {
+    let mut page = page(ListOptions::multiple(20.0).with_drag());
+    page.browser.select(ids.iter().copied());
+    page.key(|_| {});
+    let row = page.browser.row_node(&ids[0]).unwrap();
+    let from = page.ui.rect(row).unwrap().center();
+    page.hold(from, true, true);
+    page.news.clear();
+    (page, from, from + Vec2::new(0.0, 60.0))
+}
+
+#[test]
+fn deleted_records_are_not_dropped() {
+    let without = |gone: &'static [u32]| parts().into_iter().filter(|p| !gone.contains(&p.id));
+    // (selected, deleted, dropped); the first one is under the pointer.
+    for (ids, gone, left) in [
+        (&[4][..], &[4][..], &[][..]),
+        (&[4, 8, 12], &[4], &[8, 12]),
+        (&[4, 8, 12], &[8], &[4, 12]),
+        (&[4, 8, 12], &[4, 8, 12], &[]),
+    ] {
+        let (mut page, from, to) = pressed(ids);
+        page.hold(to, false, true);
+        assert_eq!(page.news.len(), 1);
+        page.browser.set_records(without(gone));
+        page.key(|input| {
+            input.pointer = Some(to);
+            input.primary_down = true;
+        });
+        page.hold(to, false, false);
+        if left.is_empty() {
+            assert_eq!(page.news, [BrowserEvent::DragCancelled]);
+        } else {
+            let ids = left.to_vec();
+            assert_eq!(page.news, [BrowserEvent::Dropped { ids, at: to }]);
+        }
+        // The next one works as ever.
+        let next = page.shown()[1];
+        page.click_row(next, |_| {});
+        let from = Vec2::new(
+            from.x,
+            (page.ui.rect(page.browser.row_node(&next).unwrap()))
+                .unwrap()
+                .center()
+                .y,
+        );
+        let to = from + Vec2::new(0.0, 60.0);
+        page.hold(from, true, true);
+        page.hold(to, false, true);
+        page.hold(to, false, false);
+        let ids = vec![next];
+        assert_eq!(page.news, [BrowserEvent::Dropped { ids, at: to }]);
+    }
+
+    // Gone before it was a drag: neither a drag nor a click.
+    for ids in [&[4][..], &[4, 8]] {
+        let (mut page, _, to) = pressed(ids);
+        page.browser.set_records(without(&[4]));
+        page.hold(to, false, true);
+        assert_eq!(page.news, []);
+        page.hold(to, false, false);
+        assert_eq!(page.news, []);
+        assert_eq!(page.selected(), ids[1..]);
+    }
+}
+
+#[test]
+fn a_drag_keeps_records_that_are_renamed_sorted_or_hidden() {
+    let (mut page, _, to) = pressed(&[4, 8]);
+    page.hold(to, false, true);
+    let renamed = parts().into_iter().rev().map(|mut part| {
+        part.label = format!("New {}", part.id);
+        part
+    });
+    page.browser.set_records(renamed);
+    page.browser.set_search("New 8");
+    page.hold(to, false, true);
+    assert!(!page.shown().contains(&4));
+    page.hold(to, false, false);
+    let ids = vec![4, 8];
+    assert_eq!(page.news, [BrowserEvent::Dropped { ids, at: to }]);
+}
+
 #[test]
 fn what_is_dragged_is_told_by_id() {
     let mut page = page(ListOptions::multiple(20.0).with_drag());
@@ -267,22 +361,14 @@ fn what_is_dragged_is_told_by_id() {
         .unwrap()
         .center();
     let to = from + Vec2::new(0.0, 60.0);
-    let held = |page: &mut Page, at: Vec2, pressed: bool, down: bool| {
-        page.key(|input| {
-            input.pointer = Some(at);
-            input.primary_down = down;
-            input.primary_pressed = pressed;
-            input.primary_released = !down;
-        });
-    };
-    held(&mut page, from, true, true);
-    held(&mut page, to, false, true);
+    page.hold(from, true, true);
+    page.hold(to, false, true);
     let ids = vec![4, 8];
     let dragging = BrowserEvent::Dragging {
         ids: ids.clone(),
         at: to,
     };
     assert_eq!(page.news, [dragging]);
-    held(&mut page, to, false, false);
+    page.hold(to, false, false);
     assert_eq!(page.news, [BrowserEvent::Dropped { ids, at: to }]);
 }

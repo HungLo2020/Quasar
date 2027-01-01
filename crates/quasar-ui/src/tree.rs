@@ -138,6 +138,8 @@ pub struct Tree<Id> {
     changes: RowChanges,
     /// Those whose looks changed since they were last asked for.
     touched: Vec<Id>,
+    /// Items were removed since the list last asked.
+    lost: bool,
 }
 
 impl<Id: Clone + Ord> Default for Tree<Id> {
@@ -165,6 +167,7 @@ impl<Id: Clone + Ord> Tree<Id> {
             rows: Vec::new(),
             changes: RowChanges::None,
             touched: Vec::new(),
+            lost: false,
         }
     }
 
@@ -279,6 +282,7 @@ impl<Id: Clone + Ord> Tree<Id> {
         if !self.contains(id) {
             return Vec::new();
         }
+        self.lost = true;
         self.unlink(id);
         let mut gone = vec![id.clone()];
         let mut next = 0;
@@ -456,6 +460,7 @@ impl<Id: Clone + Ord> Tree<Id> {
             new.insert(item.id.clone(), entry);
             order.push(item.id);
         }
+        self.lost |= self.items.keys().any(|id| !new.contains_key(id));
         self.items = new;
         self.join(&order);
         self.toggled.retain(|id| self.items.contains_key(id));
@@ -781,6 +786,11 @@ impl<Id: Clone + Ord> Tree<Id> {
             open: has_children && self.is_open(id),
             matched: self.found.get(id).copied().unwrap_or(false),
         }
+    }
+
+    /// Whether items were removed since this was last asked.
+    pub(crate) fn take_lost(&mut self) -> bool {
+        std::mem::take(&mut self.lost)
     }
 
     pub(crate) fn take_changes(&mut self) -> (RowChanges, Vec<Id>) {

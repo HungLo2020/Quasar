@@ -145,12 +145,13 @@ pub enum ListEvent<Id> {
     /// The secondary button went down at `at`, on a row or below them all. A
     /// row that wasn't selected is now.
     Menu { id: Option<Id>, at: Vec2 },
-    /// The selected rows ([`DataList::dragged`]) are dragged. `over` is where
+    /// Rows ([`DataList::dragged`]) are dragged. `over` is where
     /// in this list they would go, `at` the pointer, in physical pixels.
     Dragging { over: Option<RowDrop<Id>>, at: Vec2 },
     /// They were let go.
     Dropped { over: Option<RowDrop<Id>>, at: Vec2 },
-    /// Escape ended the drag.
+    /// Escape ended the drag, or the records it was about are gone
+    /// ([`DataList::forget`]).
     DragCancelled,
 }
 
@@ -189,6 +190,8 @@ struct Press<Id> {
     drags: bool,
     /// Selects this row alone if it turns out to be a click.
     click: bool,
+    /// What was dragged from the start, in the order of the rows then.
+    ids: Vec<Id>,
 }
 
 type RowHeights<Id> = Box<dyn Fn(&Id) -> f32 + Send + Sync>;
@@ -212,6 +215,8 @@ pub struct DataList<Id> {
     /// The height of the view, in logical units.
     view: f32,
     press: Option<Press<Id>>,
+    /// Nothing is left of what was dragged, and nobody was told yet.
+    cancelled: bool,
     over: Option<RowDrop<Id>>,
     pub(crate) folds: bool,
 }
@@ -264,6 +269,7 @@ impl<Id: Clone + Ord> DataList<Id> {
             reveal: None,
             view: UNKNOWN_HEIGHT,
             press: None,
+            cancelled: false,
             over: None,
             folds: false,
         }
@@ -441,8 +447,24 @@ impl<Id: Clone + Ord> DataList<Id> {
 
     /// Drops what is known of records for which `exists` doesn't hold.
     /// Returns whether that changed the selection.
+    ///
+    /// A drag goes on with the records that are left. Without any it ends,
+    /// and the next [`handle`](Self::handle) says
+    /// [`ListEvent::DragCancelled`]. Rows that [`set_rows`](Self::set_rows)
+    /// only hides are still dragged.
     pub fn forget(&mut self, mut exists: impl FnMut(&Id) -> bool) -> bool {
         self.disabled.retain(&mut exists);
+        if self.over.as_ref().is_some_and(|over| !exists(&over.id)) {
+            self.over = None;
+        }
+        if let Some(press) = &mut self.press {
+            let dragged = !press.ids.is_empty();
+            press.ids.retain(&mut exists);
+            if press.ids.is_empty() && (dragged || !exists(&press.id)) {
+                self.cancelled |= press.drags;
+                self.press = None;
+            }
+        }
         self.selection.retain(exists)
     }
 
@@ -488,16 +510,28 @@ impl<Id: Clone + Ord> DataList<Id> {
         self.built_rows().find(|row| row.0 == id).map(|row| row.1)
     }
 
-    /// What is dragged, in the order of the rows.
+    /// What is dragged, in the order the rows had when the drag began: the
+    /// row that was pressed, or all selected ones in the list if it is one of
+    /// them. Until the next press it is still there after a drop.
     pub fn dragged(&self) -> Vec<Id> {
-        let Some(press) = &self.press else {
-            return Vec::new();
-        };
-        if !self.selection.contains(&press.id) {
-            return vec![press.id.clone()];
+        match &self.press {
+            Some(press) if press.ids.is_empty() => self.taken_with(&press.id),
+            Some(press) => press.ids.clone(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The rows that a drag from the row `id` takes along.
+    fn taken_with(&self, id: &Id) -> Vec<Id> {
+        if !self.selection.contains(id) {
+            return vec![id.clone()];
         }
         let shown = self.rows.iter().filter(|id| self.selection.contains(id));
-        shown.cloned().collect()
+        let all: Vec<Id> = shown.cloned().collect();
+        if all.is_empty() {
+            return vec![id.clone()];
+        }
+        all
     }
 
     pub fn is_dragging(&self) -> bool {
@@ -753,6 +787,9 @@ impl<Id: Clone + Ord> DataList<Id> {
     /// frame, in order.
     pub fn handle(&mut self, ui: &Ui, event: &UiEvent) -> Vec<ListEvent<Id>> {
         let mut news = Vec::new();
+        if std::mem::take(&mut self.cancelled) {
+            news.push(ListEvent::DragCancelled);
+        }
         self.look(ui);
         match event {
             UiEvent::RowKey { id, key, modifiers } if Some(*id) == self.node => {
@@ -948,15 +985,24 @@ impl<Id: Clone + Ord> DataList<Id> {
                 at: position,
                 drags: false,
                 click: keeps,
+                ids: Vec::new(),
             });
         }
     }
 
     /// Makes a press that got far enough a drag.
     fn pulled(&mut self, ui: &Ui, position: Vec2) {
-        if let Some(press) = self.press.as_mut().filter(|_| self.options.drag) {
-            let way = position - press.at;
-            press.drags |= way.x.hypot(way.y) >= crate::DRAG_THRESHOLD * ui.scale();
+        let Some(press) = self.press.as_ref().filter(|_| self.options.drag) else {
+            return;
+        };
+        let way = position - press.at;
+        if press.drags || way.x.hypot(way.y) < crate::DRAG_THRESHOLD * ui.scale() {
+            return;
+        }
+        let ids = self.taken_with(&press.id);
+        if let Some(press) = &mut self.press {
+            press.drags = true;
+            press.ids = ids;
         }
     }
 

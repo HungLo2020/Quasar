@@ -496,6 +496,38 @@ fn rows_are_dragged_to_another_place() {
 }
 
 #[test]
+fn a_drag_goes_on_with_what_is_left() {
+    let mut page = Page::new(ListOptions::multiple(20.0).with_drag(), many());
+    page.list.selection_mut().set([0, 2, 4]);
+    page.press(20.0, 45.0, Modifiers::NONE);
+    page.drag(20.0, 115.0);
+    // Hidden rows and a new selection change nothing, deleted records do.
+    page.list.set_rows((3..100).collect());
+    page.list.selection_mut().set([50]);
+    assert_eq!(page.list.dragged(), [0, 2, 4]);
+    page.list.forget(|id| *id != 2);
+    assert!(page.list.is_dragging());
+    assert_eq!(page.list.dragged(), [0, 4]);
+    page.news.clear();
+    page.list.forget(|id| *id > 4);
+    page.list.forget(|id| *id > 4);
+    assert!(!page.list.is_dragging() && page.list.dragged().is_empty());
+    page.drag(20.0, 95.0);
+    page.release(20.0, 95.0);
+    assert_eq!(page.news, [ListEvent::DragCancelled], "told once");
+
+    // After a drop nothing is left to cancel.
+    page.press(20.0, 45.0, Modifiers::NONE);
+    page.release(20.0, 115.0);
+    assert_eq!(page.list.dragged().len(), 1);
+    page.news.clear();
+    page.list.forget(|_| false);
+    page.frame(UiInput::default());
+    page.press(20.0, 45.0, Modifiers::NONE);
+    assert!(!page.news.contains(&ListEvent::DragCancelled));
+}
+
+#[test]
 fn a_screen_reader_finds_the_rows() {
     let mut page = Page::new(ListOptions::multiple(20.0), many());
     page.click(25.0, Modifiers::NONE);
