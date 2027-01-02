@@ -7,13 +7,14 @@
 use crate::{AssetError, AssetErrorKind, AssetPath};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Component, Path},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel},
     },
+    time::{Duration, Instant},
 };
 
 /// A normalized set of changed virtual paths and watcher errors.
@@ -27,6 +28,10 @@ pub struct WatchBatch {
     /// the system or the queue had too many, the system reported an error, or
     /// the root itself was moved or deleted. Invalidate everything under the
     /// watcher's [`prefix`](AssetWatcher::prefix), and list folders again.
+    ///
+    /// On Linux the watcher then also watches all folders again. If that
+    /// fails, `errors` says so, it tries again every second while polled, and
+    /// the batch in which it works has this set once more.
     pub rescan: bool,
     pub errors: Vec<String>,
     /// Events dropped because the bounded watcher queue was full. Sets
@@ -39,6 +44,52 @@ impl WatchBatch {
     }
 }
 
+/// What the full queue had no room for.
+#[derive(Default)]
+struct Missed {
+    events: AtomicU64,
+    /// One of them said that the system [lost track](loses_track).
+    lost: AtomicBool,
+}
+
+/// Whether the system may no longer report all changes after `event`.
+fn loses_track(event: &notify::Result<notify::Event>, root: &Path) -> bool {
+    use notify::event::{EventKind, ModifyKind};
+    let Ok(event) = event else {
+        return true;
+    };
+    let gone = matches!(
+        event.kind,
+        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+    );
+    event.need_rescan() || (gone && event.paths.iter().any(|path| path == root))
+}
+
+/// Queues what the system reports, without ever waiting.
+fn queue(
+    event: notify::Result<notify::Event>,
+    root: &Path,
+    sender: &SyncSender<notify::Result<notify::Event>>,
+    missed: &Missed,
+) {
+    use notify::event::{AccessKind, AccessMode, EventKind};
+    if let Ok(event) = &event
+        && let EventKind::Access(kind) = event.kind
+        && kind != AccessKind::Close(AccessMode::Write)
+    {
+        return;
+    }
+    if let Err(TrySendError::Full(event)) = sender.try_send(event) {
+        if loses_track(&event, root) {
+            missed.lost.store(true, Ordering::Relaxed);
+        }
+        missed.events.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// How long to wait before watching again what couldn't be watched.
+const RETRY: Duration = Duration::from_secs(1);
+
 /// Watches one filesystem root and maps events to a virtual mount prefix.
 /// Only changes are reported: reading a file or listing a folder is not one,
 /// so loading what a batch names never causes another batch.
@@ -46,7 +97,9 @@ pub struct AssetWatcher {
     root: std::path::PathBuf,
     prefix: Option<AssetPath>,
     events: Receiver<notify::Result<notify::Event>>,
-    dropped: Arc<AtomicU64>,
+    missed: Arc<Missed>,
+    /// When watching the folders again failed last.
+    unwatched: Cell<Option<Instant>>,
     queue_capacity: usize,
     watcher: RefCell<RecommendedWatcher>,
 }
@@ -85,33 +138,24 @@ impl AssetWatcher {
             Some(AssetPath::parse(prefix)?)
         };
         let (sender, events): (SyncSender<_>, Receiver<_>) = sync_channel(queue_capacity);
-        let dropped = Arc::new(AtomicU64::new(0));
-        let callback_dropped = Arc::clone(&dropped);
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                use notify::event::{AccessKind, AccessMode, EventKind};
-                if let Ok(event) = &event
-                    && let EventKind::Access(kind) = event.kind
-                    && kind != AccessKind::Close(AccessMode::Write)
-                {
-                    return;
-                }
-                if let Err(TrySendError::Full(_)) = sender.try_send(event) {
-                    callback_dropped.fetch_add(1, Ordering::Relaxed);
-                }
-            })
-            .map_err(|error| {
-                AssetError::new(
-                    AssetErrorKind::Configuration,
-                    format!("create asset watcher: {error}"),
-                )
-            })?;
+        let missed = Arc::new(Missed::default());
+        let (its_missed, its_root) = (Arc::clone(&missed), root.clone());
+        let mut watcher = notify::recommended_watcher(move |event| {
+            queue(event, &its_root, &sender, &its_missed);
+        })
+        .map_err(|error| {
+            AssetError::new(
+                AssetErrorKind::Configuration,
+                format!("create asset watcher: {error}"),
+            )
+        })?;
         watch(&mut watcher, &root)?;
         Ok(Self {
             root,
             prefix,
             events,
-            dropped,
+            missed,
+            unwatched: Cell::new(None),
             queue_capacity,
             watcher: RefCell::new(watcher),
         })
@@ -132,16 +176,13 @@ impl AssetWatcher {
         // The system lost track of the folders, not only our queue.
         let mut lost = false;
         loop {
-            match self.events.try_recv() {
+            let event = self.events.try_recv();
+            lost |= event
+                .as_ref()
+                .is_ok_and(|event| loses_track(event, &self.root));
+            match event {
                 Ok(Ok(event)) => {
-                    use notify::event::{EventKind, ModifyKind};
-                    lost |= event.need_rescan();
-                    let gone = matches!(
-                        event.kind,
-                        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
-                    );
                     for path in event.paths {
-                        lost |= gone && path == self.root;
                         match self.map_path(&path) {
                             Ok(Some(path)) => batch.paths.push(path),
                             Ok(None) => {}
@@ -149,24 +190,33 @@ impl AssetWatcher {
                         }
                     }
                 }
-                Ok(Err(error)) => {
-                    batch.rescan = true;
-                    batch.errors.push(error.to_string());
-                }
+                Ok(Err(error)) => batch.errors.push(error.to_string()),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
         batch.paths.sort();
         batch.paths.dedup();
-        batch.dropped = self.dropped.swap(0, Ordering::Relaxed);
+        batch.dropped = self.missed.events.swap(0, Ordering::Acquire);
+        lost |= self.missed.lost.swap(false, Ordering::Relaxed);
         // Linux watches each folder by itself, and doesn't know those whose
         // creation was missed. Before the caller reads the files again, so
         // that nothing falls in between.
-        if lost
-            && cfg!(any(target_os = "linux", target_os = "android"))
-            && let Err(error) = watch(&mut self.watcher.borrow_mut(), &self.root)
-        {
-            batch.errors.push(error.to_string());
+        let failed = self.unwatched.get();
+        let retry = failed.is_some_and(|at| at.elapsed() >= RETRY);
+        if (lost || retry) && cfg!(any(target_os = "linux", target_os = "android")) {
+            match watch(&mut self.watcher.borrow_mut(), &self.root) {
+                Ok(()) => {
+                    self.unwatched.set(None);
+                    lost = true;
+                }
+                Err(error) => {
+                    // Said once, and not on every try.
+                    if failed.is_none() {
+                        batch.errors.push(error.to_string());
+                    }
+                    self.unwatched.set(Some(Instant::now()));
+                }
+            }
         }
         batch.rescan |= lost || batch.dropped > 0;
         batch
@@ -235,7 +285,6 @@ mod tests {
         Event, EventKind,
         event::{CreateKind, Flag, RemoveKind},
     };
-    use std::time::{Duration, Instant};
 
     /// A watcher of a new folder that gets its events from the test.
     fn fed(
@@ -283,7 +332,7 @@ mod tests {
         assert!(batch.rescan);
         assert_eq!(batch.errors.len(), 1);
 
-        watcher.dropped.fetch_add(3, Ordering::Relaxed);
+        watcher.missed.events.fetch_add(3, Ordering::Relaxed);
         let batch = watcher.poll();
         assert!(batch.rescan);
         assert_eq!(batch.dropped, 3);
@@ -295,34 +344,80 @@ mod tests {
         assert!(watcher.poll().rescan);
     }
 
+    /// Polls until `path` was reported.
+    #[cfg(target_os = "linux")]
+    fn reports(watcher: &AssetWatcher, path: &str) -> bool {
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end {
+            if watcher.poll().paths.iter().any(|p| p.as_str() == path) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn folders_are_watched_again_after_missed_changes() {
-        let folder = tempfile::tempdir().unwrap();
-        let sub = folder.path().join("sub");
-        std::fs::create_dir(&sub).unwrap();
-        let (sender, events) = sync_channel(64);
-        let mut watcher = AssetWatcher::new(folder.path(), "").unwrap();
-        // As if the creation of `sub` had been missed.
-        let handler = sender.clone();
-        let other = notify::recommended_watcher(move |event| {
-            let _ = handler.try_send(event);
-        });
-        watcher.watcher = RefCell::new(other.unwrap());
-        watcher.events = events;
-        sender
-            .send(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)))
-            .unwrap();
-        assert!(watcher.poll().rescan);
+        let lost = || Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan));
+        // The system's word for it comes through, finds the queue full, or is
+        // an error that does.
+        let failed = || Err(notify::Error::generic("lost the folder"));
+        for (full, event) in [(false, lost()), (true, lost()), (true, failed())] {
+            let folder = tempfile::tempdir().unwrap();
+            let sub = folder.path().join("sub");
+            std::fs::create_dir(&sub).unwrap();
+            let mut watcher = AssetWatcher::with_capacity(folder.path(), "", 4).unwrap();
+            let (sender, events) = sync_channel(4);
+            let (missed, root) = (watcher.missed.clone(), watcher.root.clone());
+            let report = move |event| queue(event, &root, &sender, &missed);
+            // As if the creation of `sub` had been missed: nothing is watched.
+            let other = notify::recommended_watcher(report.clone()).unwrap();
+            watcher.watcher = RefCell::new(other);
+            watcher.events = events;
+            let other = || Ok(Event::new(EventKind::Any).add_path(watcher.root.join("x")));
+            if full {
+                (0..4).for_each(|_| report(other()));
+            }
+            report(event);
+            let batch = watcher.poll();
+            assert!(batch.rescan);
+            assert_eq!(batch.dropped, u64::from(full));
+            std::fs::write(sub.join("new.txt"), "new").unwrap();
+            assert!(reports(&watcher, "sub/new.txt"), "full queue: {full}");
 
-        std::fs::write(sub.join("new.txt"), "new").unwrap();
+            // Other dropped events say nothing about the folders.
+            (0..5).for_each(|_| report(other()));
+            assert!(!watcher.missed.lost.load(Ordering::Relaxed));
+            assert!(watcher.poll().rescan);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_root_that_comes_back_is_watched_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("assets");
+        std::fs::create_dir(&root).unwrap();
+        let watcher = AssetWatcher::new(&root, "").unwrap();
+        std::fs::remove_dir(&root).unwrap();
         let end = Instant::now() + Duration::from_secs(5);
-        let mut seen = false;
-        while !seen && Instant::now() < end {
-            let paths = watcher.poll().paths;
-            seen = paths.iter().any(|path| path.as_str() == "sub/new.txt");
+        let mut batch = WatchBatch::default();
+        while batch.errors.is_empty() && Instant::now() < end {
+            batch = watcher.poll();
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(seen);
+        assert!(batch.rescan);
+        assert_eq!(batch.errors.len(), 1, "{:?}", batch.errors);
+        // Not said again on every poll.
+        watcher.unwatched.set(Instant::now().checked_sub(RETRY));
+        assert!(watcher.poll().is_empty());
+
+        std::fs::create_dir(&root).unwrap();
+        watcher.unwatched.set(Instant::now().checked_sub(RETRY));
+        assert!(watcher.poll().rescan);
+        std::fs::write(root.join("new.txt"), "new").unwrap();
+        assert!(reports(&watcher, "new.txt"));
     }
 }

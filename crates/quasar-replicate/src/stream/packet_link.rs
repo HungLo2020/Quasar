@@ -32,6 +32,8 @@ struct LinkPacket {
 #[derive(Default)]
 struct LinkDirection {
     packets: VecDeque<LinkPacket>,
+    /// What `packets` hold together.
+    bytes: usize,
     /// Highest sequence number the receiver took.
     delivered: u64,
     /// Taking a packet ends the sender's wait, as its driver passes on what
@@ -81,6 +83,7 @@ pub struct PacketLink<St> {
     /// Packets behind the flush barrier ([`PacketLink::send_buffered`]):
     /// sequence number, the game's extra delay (else drawn jitter), packet.
     held: Vec<(u64, Option<u64>, Vec<u8>)>,
+    held_bytes: usize,
     waiter: Waiter,
 }
 
@@ -109,6 +112,7 @@ pub fn packet_link_pair<St: Copy>(
         reported: 0,
         stats: StreamStats::default(),
         held: Vec::new(),
+        held_bytes: 0,
         waiter,
     };
     (end(0, first), end(1, second))
@@ -228,6 +232,7 @@ impl<St: Copy> PacketLink<St> {
         }
         self.sent_seq += 1;
         self.held.push((self.sent_seq, extra, packet.to_vec()));
+        self.held_bytes += packet.len();
         self.stats.packets_sent += 1;
         self.stats.bytes_sent += packet.len() as u64;
         Ok(self.sent_seq)
@@ -247,6 +252,7 @@ impl<St: Copy> PacketLink<St> {
             false => self.now,
         };
         let real_now = Instant::now();
+        shared.directions[self.side].bytes += std::mem::take(&mut self.held_bytes);
         for (seq, extra, bytes) in std::mem::take(&mut self.held) {
             let jitter = if let Some(extra) = extra {
                 extra
@@ -378,6 +384,7 @@ impl<St: Copy> PacketLink<St> {
         }
         let packet = incoming.packets.pop_front().expect("front");
         incoming.delivered = packet.seq;
+        incoming.bytes -= packet.bytes.len();
         if incoming.report {
             shared.tellers[1 - self.side].tell();
         }
@@ -399,9 +406,17 @@ impl<St: Copy> PacketLink<St> {
         self.lock().directions[1 - self.side].packets.len()
     }
 
-    /// Payload counters (no wire overhead).
+    /// Payload counters (no wire overhead). `write_backlog` is what this end
+    /// sent and the other hasn't taken, held packets included; a link has no
+    /// limit, so look at it before sending much. `read_backlog` is what waits
+    /// for this end, arrived or not.
     pub fn stats(&self) -> StreamStats {
-        self.stats
+        let shared = self.lock();
+        StreamStats {
+            write_backlog: shared.directions[self.side].bytes + self.held_bytes,
+            read_backlog: shared.directions[1 - self.side].bytes,
+            ..self.stats
+        }
     }
 
     /// Closes both ends with a reason.

@@ -4,7 +4,7 @@ use crate::stream::{StreamConfig, StreamError, StreamStats};
 use crate::wait::Waker;
 use std::collections::VecDeque;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -21,6 +21,11 @@ pub struct DriverConfig {
     /// decoding, and once its read buffer is full too, the transport slows
     /// the other end down.
     pub max_waiting: usize,
+    /// The same limit in bytes, as the packets came out of the connection
+    /// (decompressed, before the function of
+    /// [`spawn_with`](StreamDriver::spawn_with) made something else of
+    /// them). One packet may go past it.
+    pub max_waiting_bytes: usize,
     /// How long [`StreamDriver::close`] keeps trying to write what was
     /// sent before it.
     pub close_timeout: Duration,
@@ -32,6 +37,7 @@ impl Default for DriverConfig {
             name: "quasar-connection".into(),
             stream: StreamConfig::default(),
             max_waiting: 4096,
+            max_waiting_bytes: usize::MAX,
             close_timeout: Duration::from_secs(1),
         }
     }
@@ -55,7 +61,10 @@ struct Queue<C: Connection> {
 }
 
 struct Inbox<St, P> {
-    packets: VecDeque<(St, P)>,
+    /// Each with its size as it was received.
+    packets: VecDeque<(St, P, usize)>,
+    /// The sum of those sizes.
+    bytes: usize,
     /// The packet that could not be decoded, after `packets`.
     error: Option<StreamError>,
     /// The thread has stopped decoding until there is room.
@@ -69,6 +78,9 @@ struct Shared<C: Connection, P> {
     queue: Mutex<Queue<C>>,
     /// Whether `queue` has commands, to look at between packets.
     waiting: AtomicBool,
+    /// Bytes of the packets sent through the handle and not yet written.
+    /// Goes down only with `inbox` locked.
+    unwritten: AtomicUsize,
     inbox: Mutex<Inbox<C::Stage, P>>,
     /// Something new in `inbox` for [`StreamDriver::wait`].
     news: Condvar,
@@ -76,6 +88,11 @@ struct Shared<C: Connection, P> {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the thread may hand over another packet.
+fn has_room<St, P>(inbox: &Inbox<St, P>, max: usize, max_bytes: usize) -> bool {
+    inbox.packets.len() < max.max(1) && inbox.bytes < max_bytes.max(1)
 }
 
 /// A connection that runs on a named thread of its own, and the
@@ -97,12 +114,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// server like a remote one. See [`Connection`] for a function that handles
 /// the packets of both.
 ///
+/// A producer that is faster than the network or the other end looks at
+/// [`unwritten_bytes`](Self::unwritten_bytes) before it sends more. Nothing
+/// is refused here, so what must go out always can.
+///
 /// Dropping the handle closes the connection like [`close`](Self::close),
 /// without waiting for it.
 pub struct StreamDriver<C: Connection, P = Vec<u8>> {
     shared: Arc<Shared<C, P>>,
     waker: Waker,
     max_waiting: usize,
+    max_waiting_bytes: usize,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -142,8 +164,10 @@ where
                 sent: 0,
             }),
             waiting: AtomicBool::new(false),
+            unwritten: AtomicUsize::new(0),
             inbox: Mutex::new(Inbox {
                 packets: VecDeque::new(),
+                bytes: 0,
                 error: None,
                 stalled: false,
                 closed: None,
@@ -153,6 +177,7 @@ where
             news: Condvar::new(),
         });
         let max_waiting = config.max_waiting.max(1);
+        let max_waiting_bytes = config.max_waiting_bytes;
         let thread = std::thread::Builder::new().name(config.name.clone());
         let runner = Runner {
             sent: 0,
@@ -171,6 +196,7 @@ where
             shared,
             waker,
             max_waiting,
+            max_waiting_bytes,
             thread: Some(thread),
         })
     }
@@ -180,8 +206,11 @@ where
             return Err(io::ErrorKind::NotConnected.into());
         }
         let mut queue = lock(&self.shared.queue);
-        if matches!(command, Command::Send(_) | Command::SendBuffered(_)) {
+        if let Command::Send(packet) | Command::SendBuffered(packet) = &command {
             queue.sent += 1;
+            self.shared
+                .unwritten
+                .fetch_add(packet.len(), Ordering::Relaxed);
         }
         queue.commands.push(command);
         let sent = queue.sent;
@@ -257,17 +286,20 @@ where
     /// received after it.
     pub fn try_next_packet(&self) -> Result<Option<(C::Stage, P)>, StreamError> {
         let mut inbox = lock(&self.shared.inbox);
-        let Some(packet) = inbox.packets.pop_front() else {
+        let Some((stage, packet, size)) = inbox.packets.pop_front() else {
             return inbox.error.take().map_or(Ok(None), Err);
         };
+        inbox.bytes -= size;
         // Half empty, so that it doesn't start and stop for every packet.
-        let resume = inbox.stalled && inbox.packets.len() <= self.max_waiting / 2;
+        let resume = inbox.stalled
+            && inbox.packets.len() <= self.max_waiting / 2
+            && inbox.bytes <= self.max_waiting_bytes / 2;
         if resume {
             inbox.stalled = false;
             drop(inbox);
             self.waker.wake();
         }
-        Ok(Some(packet))
+        Ok(Some((stage, packet)))
     }
 
     /// Sleeps until [`next_packet`](Self::next_packet) has something, the
@@ -286,6 +318,40 @@ where
     /// Packets waiting for [`next_packet`](Self::next_packet).
     pub fn waiting(&self) -> usize {
         lock(&self.shared.inbox).packets.len()
+    }
+
+    /// Bytes of the packets that wait, counted as in
+    /// [`DriverConfig::max_waiting_bytes`].
+    pub fn waiting_bytes(&self) -> usize {
+        lock(&self.shared.inbox).bytes
+    }
+
+    /// Bytes of the packets sent through this handle and not yet
+    /// [`written`](Self::written): those the thread hasn't come to, those
+    /// behind the flush barrier and those the transport hasn't taken. On a
+    /// [`PacketLink`](crate::PacketLink) they count until the other end takes
+    /// them. Counted as handed to [`send`](Self::send).
+    ///
+    /// If you have much to send, such as a world, send the next part only
+    /// while this is small, and the rest in a later frame. A stream closes
+    /// when more than [`StreamConfig::max_write_buffer`] wait in it.
+    pub fn unwritten_bytes(&self) -> usize {
+        self.shared.unwritten.load(Ordering::Relaxed)
+    }
+
+    /// Sleeps until at most `max_bytes` are
+    /// [unwritten](Self::unwritten_bytes), the connection closed or `timeout`
+    /// passed. Returns whether it was one of the first two. For a thread that
+    /// produces packets, not for the game's frame. Flush first: what is
+    /// behind the flush barrier isn't written.
+    pub fn wait_written(&self, max_bytes: usize, timeout: Duration) -> bool {
+        let full = |inbox: &mut Inbox<C::Stage, P>| {
+            inbox.closed.is_none() && self.unwritten_bytes() > max_bytes
+        };
+        let inbox = lock(&self.shared.inbox);
+        let result = self.shared.news.wait_timeout_while(inbox, timeout, full);
+        let (mut inbox, _) = result.unwrap_or_else(PoisonError::into_inner);
+        !full(&mut inbox)
     }
 
     /// Why the connection closed, once it has and every packet was taken.
@@ -341,9 +407,9 @@ struct Runner<C: Connection, P, F> {
     started: Instant,
     /// Packets taken from the handle.
     sent: u64,
-    /// (number in the connection, number in the handle) of packets not yet
-    /// written.
-    unwritten: VecDeque<(u64, u64)>,
+    /// (number in the connection, number in the handle, bytes) of packets
+    /// not yet written.
+    unwritten: VecDeque<(u64, u64, usize)>,
     /// Until when to write before closing, and the reason.
     closing: Option<(Instant, String)>,
     /// A packet could not be decoded: receive nothing more.
@@ -434,9 +500,11 @@ where
                 // What comes after a close is not sent.
                 return;
             }
-            let result = match command {
-                Command::Send(packet) => self.connection.send(&packet),
-                Command::SendBuffered(packet) => self.connection.send_buffered(&packet),
+            let (result, size) = match command {
+                Command::Send(packet) => (self.connection.send(&packet), packet.len()),
+                Command::SendBuffered(packet) => {
+                    (self.connection.send_buffered(&packet), packet.len())
+                }
                 Command::MarkFlush => {
                     self.connection.mark_flush();
                     continue;
@@ -453,7 +521,7 @@ where
             };
             self.sent += 1;
             match result {
-                Ok(number) => self.unwritten.push_back((number, self.sent)),
+                Ok(number) => self.unwritten.push_back((number, self.sent, size)),
                 // Going on would leave a gap the other end can't see.
                 Err(e) => self.connection.close(format!("packet not sent: {e}")),
             }
@@ -468,7 +536,9 @@ where
             // no limit.
             if self.connection.is_open() {
                 let mut inbox = lock(&self.shared.inbox);
-                if inbox.stalled || inbox.packets.len() >= self.config.max_waiting.max(1) {
+                let config = &self.config;
+                let room = has_room(&inbox, config.max_waiting, config.max_waiting_bytes);
+                if inbox.stalled || !room {
                     inbox.stalled = true;
                     self.stalled = true;
                     return false;
@@ -482,13 +552,17 @@ where
             match self.connection.try_next_packet() {
                 Ok(Some((stage, packet))) => {
                     let open = self.connection.is_open();
+                    let size = packet.len();
                     let packet = (self.handle)(&mut self.connection, stage, packet);
                     // The game's function closed it: nothing after that.
                     self.failed = open && !self.connection.is_open();
                     let Some(packet) = packet else {
                         continue;
                     };
-                    lock(&self.shared.inbox).packets.push_back((stage, packet));
+                    let mut inbox = lock(&self.shared.inbox);
+                    inbox.packets.push_back((stage, packet, size));
+                    inbox.bytes += size;
+                    drop(inbox);
                     self.shared.news.notify_all();
                 }
                 Ok(None) => return false,
@@ -517,18 +591,22 @@ where
 
     fn publish(&mut self) {
         let written = self.connection.written();
-        let mut done = None;
-        while let Some(&(number, ours)) = self.unwritten.front() {
+        let (mut done, mut bytes) = (None, 0);
+        while let Some(&(number, ours, size)) = self.unwritten.front() {
             if number > written {
                 break;
             }
             done = Some(ours);
+            bytes += size;
             self.unwritten.pop_front();
         }
         let mut inbox = lock(&self.shared.inbox);
         inbox.stats = self.connection.stats();
         if let Some(done) = done {
             inbox.written = done;
+            self.shared.unwritten.fetch_sub(bytes, Ordering::Relaxed);
+            drop(inbox);
+            self.shared.news.notify_all();
         }
     }
 

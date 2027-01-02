@@ -669,3 +669,88 @@ fn a_full_inbox_leaves_packets_in_the_link_and_the_thread_asleep() {
     drop(ours);
     assert_eq!(drain(&driver), (vec![], "connection closed".into()));
 }
+
+/// A sender that looks at what is unwritten and a receiver with a limit in
+/// bytes never hold more than both allow, and lose nothing.
+fn paces<C: Connection<Stage = u8>>(ours: C, theirs: C, in_between: usize) {
+    const PACKETS: usize = 400;
+    const LARGE: usize = 20_000;
+    // Large ones between many small ones.
+    let size = |i: usize| if i % 4 == 0 { LARGE } else { 10 };
+    let limited = DriverConfig {
+        max_waiting_bytes: 100_000,
+        ..driver_config()
+    };
+    let sender = Arc::new(StreamDriver::spawn(ours, driver_config()).unwrap());
+    let receiver = StreamDriver::spawn(theirs, limited).unwrap();
+    let most = Arc::new(AtomicUsize::new(0));
+    let producer = std::thread::spawn({
+        let (sender, most) = (sender.clone(), most.clone());
+        move || {
+            for i in 0..PACKETS {
+                assert!(sender.wait_written(50_000, LONG));
+                sender.send(vec![i as u8; size(i)]).unwrap();
+                most.fetch_max(sender.unwritten_bytes(), Ordering::Relaxed);
+            }
+        }
+    });
+    // Nobody takes anything: both sides fill up and stop.
+    let end = Instant::now() + LONG;
+    while receiver.waiting_bytes() < 100_000 {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let held = receiver.waiting_bytes();
+    assert!(held < 100_000 + LARGE, "{held}");
+    let sent: usize = (0..sender.sent() as usize).map(size).sum();
+    assert!(sent <= held + 50_000 + LARGE + in_between, "{sent}");
+
+    for i in 0..PACKETS {
+        assert_eq!(next(&receiver).1, vec![i as u8; size(i)]);
+    }
+    producer.join().unwrap();
+    assert!(most.load(Ordering::Relaxed) <= 50_000 + LARGE);
+    assert!(sender.wait_written(0, LONG));
+    assert_eq!((sender.unwritten_bytes(), receiver.waiting_bytes()), (0, 0));
+    assert_eq!(sender.written(), PACKETS as u64);
+}
+
+#[test]
+fn a_producer_can_keep_to_what_the_other_end_takes() {
+    // A link has nothing between the two limits.
+    let (ours, theirs) = packet_link_pair(0u8, PacketLinkConfig::default());
+    paces(ours, theirs, 0);
+    // A socket has its buffers and the read buffer.
+    let (ours, theirs) = tcp_pair();
+    paces(connection(ours), connection(theirs), usize::MAX / 2);
+}
+
+#[test]
+fn waiting_for_room_ends_with_the_connection_and_the_time() {
+    let (mut ours, theirs) = packet_link_pair(0u8, PacketLinkConfig::default());
+    let driver = StreamDriver::spawn(theirs, driver_config()).unwrap();
+    driver.send_buffered(vec![0; 30]).unwrap();
+    driver.send(vec![0; 70]).unwrap();
+    assert_eq!(driver.unwritten_bytes(), 100);
+    assert!(driver.wait_written(100, Duration::ZERO));
+    assert!(!driver.wait_written(99, Duration::from_millis(20)));
+    // The other end sees the same, and taking one packet is enough.
+    let end = Instant::now() + LONG;
+    while ours.stats().read_backlog < 100 {
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    assert_eq!(ours.next_packet().unwrap().1.len(), 30);
+    assert!(driver.wait_written(70, LONG));
+    assert_eq!(driver.unwritten_bytes(), 70);
+    // What is held counts on a link too.
+    ours.send_buffered(&[1; 5]).unwrap();
+    assert_eq!(ours.stats().write_backlog, 5);
+    let waiting = std::thread::spawn(move || driver.wait_written(0, LONG));
+    std::thread::sleep(Duration::from_millis(20));
+    drop(ours);
+    let start = Instant::now();
+    assert!(waiting.join().unwrap());
+    assert!(start.elapsed() < SECOND * 5);
+}
