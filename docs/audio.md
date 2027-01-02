@@ -101,7 +101,9 @@ sound card, so `SoundState` works the same on a server or in a test.
 `Sounds::take_peak` returns the loudest left and right sample since the last
 call, which lets a test check that something was audible.
 
-Files that can't be played are printed once and listed by `Sounds::problems`.
+Files that can't be played are printed once and listed by `Sounds::problems`. If
+the file of looping music turns out to be damaged while it plays, the music
+waits until the file changes.
 If the sound card is unplugged, the game switches to the default one.
 
 ## Without components
@@ -133,9 +135,10 @@ Sources:
 - `Clip` is decoded into memory and cheap to clone. Decode it once and play it
   as often as you like.
 - `StreamSource` decodes a compressed file on a background thread. WAV files
-  can't be streamed, and a stream doesn't know its length. A file-backed source
-  opens its path again at playback and on loops. Keep the source file's sample
-  rate and channel layout stable, or construct a new source after replacing it.
+  can't be streamed, and a stream doesn't know its length. A file is
+  opened again for each voice and each time it loops. If it was replaced by one
+  with another sample rate or channel count, the voice ends and
+  `VoiceHandle::error` says why: make a new source for the new file.
 - `ProceduralSource` is a trait for sounds you generate. It is called on the
   audio thread, so it must not block or allocate, and it has to produce samples
   at the mixer's rate. Pitch and speed don't apply to it.
@@ -154,6 +157,13 @@ and increments `EngineDiagnostics::command_errors`. A `Mixer` call, in contrast,
 returns the result of admission directly. Monitor the handle and diagnostics
 when it matters whether a sound actually started.
 
+The audio thread applies waiting commands in order before it mixes its next
+buffer, and spends at most about a tenth of its time on them. What a game sends
+in a frame is normally applied at once. After a burst of hundreds of starts and
+stops the rest follows with the next buffers, so a `play_at` among them can
+start late. `EngineDiagnostics::command_backlogs` counts how often that
+happened. If it keeps growing, send fewer commands.
+
 `pitch` and `speed` both change the playback rate. There is no time-stretching
 that keeps the pitch. `PlaybackConfig::with_variation` applies a small random
 pitch and volume change, so that repeated footsteps don't sound identical.
@@ -168,9 +178,13 @@ When a limit is reached, `PlaybackConfig::policy` decides: `Reject` refuses
 admission with `AudioError::VoiceLimit`, `StealOldest` stops the oldest voice,
 and `StealLowestPriority` (the default) stops the least important one if the new
 sound's `priority` is higher. The engine handles this asynchronously as described
-above. Global, bus and group limits are currently checked in sequence; when
-setting overlapping limits, a later refusal can follow an earlier voice eviction.
-Do not rely on a rejected admission leaving all existing voices untouched.
+above.
+
+The mixer's own limit, the bus's and the group's are checked together. A sound
+that is refused stops no other, and one that is let in stops as few as
+possible: if its bus and its group are both full, one sound that is in both
+makes room for it. Lowering a limit stops nothing at once. The next sound under
+it stops as many as it takes.
 
 ### Rendering without a device
 

@@ -263,11 +263,15 @@ impl super::Mixer {
                 continue;
             }
             let voice = self.voices.remove(index);
-            voice.handle.set_status(VoiceStatus::Finished);
-            self.diagnostics.voices_finished = self.diagnostics.voices_finished.saturating_add(1);
-            if matches!(&voice.source, PreparedSource::Stream(reader) if reader.error().is_some()) {
+            if let PreparedSource::Stream(reader) = &voice.source
+                && let Some(error) = reader.error()
+            {
+                // Before the status, which tells others to look.
+                let _ = voice.handle.state.error.set(error.clone());
                 self.diagnostics.decode_errors = self.diagnostics.decode_errors.saturating_add(1);
             }
+            voice.handle.set_status(VoiceStatus::Finished);
+            self.diagnostics.voices_finished = self.diagnostics.voices_finished.saturating_add(1);
             if voice.tail > 0 && self.ending.len() < self.ending.capacity() {
                 self.ending.push(voice);
             }

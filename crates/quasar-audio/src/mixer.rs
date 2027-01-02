@@ -23,7 +23,7 @@ use std::{
     fmt,
     path::Path,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU8, AtomicU64, Ordering},
     },
 };
@@ -234,14 +234,22 @@ pub enum LoopMode {
     Region(LoopRegion),
 }
 
-/// What to do when a voice limit is reached.
+/// What to do when a voice limit is reached: the mixer's own, a bus's or a
+/// group's.
+///
+/// All limits are checked before anything stops, so a voice that is refused
+/// stops no other. One that is let in stops as few as possible: if its bus and
+/// its group are full, a voice that counts for both goes rather than one of
+/// each. After a limit was lowered, the next voice under it stops as many as
+/// it takes to keep the new limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VoicePolicy {
     /// Reject the new voice.
     Reject,
-    /// Stop the oldest voice in the constrained scope.
+    /// Stop the oldest voice under that limit.
     StealOldest,
-    /// Stop the lowest-priority voice, but only if the new priority is higher.
+    /// Stop the voice with the lowest priority, the oldest of several, but
+    /// only if the new one's priority is higher.
     #[default]
     StealLowestPriority,
 }
@@ -377,6 +385,7 @@ impl VoiceStatus {
 struct VoiceState {
     status: AtomicU8,
     position: AtomicU64,
+    error: OnceLock<Arc<str>>,
 }
 /// Stable playback handle. It remains valid after the voice stops so callers
 /// can observe terminal status; it never aliases a later voice.
@@ -401,6 +410,7 @@ impl VoiceHandle {
             state: Arc::new(VoiceState {
                 status: AtomicU8::new(VoiceStatus::Scheduled as u8),
                 position: AtomicU64::new(0),
+                error: OnceLock::new(),
             }),
             token,
         }
@@ -423,6 +433,11 @@ impl VoiceHandle {
     /// Source position in frames, or 0 while scheduled.
     pub fn position_frames(&self) -> Frame {
         self.state.position.load(Ordering::Acquire)
+    }
+    /// Why a stream ended early, for example because its file was damaged or
+    /// replaced. The voice is [`Finished`](VoiceStatus::Finished) then.
+    pub fn error(&self) -> Option<&str> {
+        self.state.error.get().map(AsRef::as_ref)
     }
     pub(crate) fn set_status(&self, status: VoiceStatus) {
         self.state.status.store(status as u8, Ordering::Release);
@@ -531,7 +546,8 @@ struct Voice {
     tail: usize,
     /// Stopped, and fading out.
     stopping: bool,
-    sequence: u64,
+    /// Chosen to make room for a new voice. Only set during `admit`.
+    stolen: bool,
 }
 impl Voice {
     /// Tells the handle what a live voice does while the mixer is paused or not.
@@ -590,7 +606,11 @@ pub struct Mixer {
     listener: Listener,
     frame: Frame,
     token: Arc<()>,
+    /// In the order of their ids, oldest first.
     voices: Vec<Voice>,
+    /// Priority, id and index of voices to choose from, kept to reuse its
+    /// memory.
+    candidates: Vec<(i32, u64, usize)>,
     /// Stopped voices that are fading out and ended ones with a tail.
     ending: Vec<Voice>,
     layout: ChannelLayout,
@@ -621,6 +641,7 @@ impl Mixer {
             frame: 0,
             token,
             voices: Vec::with_capacity(config.max_voices),
+            candidates: Vec::with_capacity(config.max_voices),
             ending: Vec::with_capacity(config.max_voices),
             layout,
             scratch: Scratch::new(layout),
@@ -960,10 +981,12 @@ impl Mixer {
             finished: false,
             tail: 0,
             stopping: false,
-            sequence: id,
+            stolen: false,
         };
         voice.publish_status(self.paused);
-        self.voices.push(voice);
+        // Last, unless several threads started sounds at once.
+        let index = self.voices.partition_point(|other| other.handle.id < id);
+        self.voices.insert(index, voice);
         Ok(())
     }
 
@@ -988,6 +1011,10 @@ impl Mixer {
         validate_source_values(config, source, self.config.sample_rate)
     }
 
+    /// Makes room for a new voice under all limits, or changes nothing.
+    ///
+    /// It stops as few voices as possible: one that counts for the bus and
+    /// the group frees a place in both. Among those, `policy` chooses.
     fn admit(
         &mut self,
         bus: BusId,
@@ -995,88 +1022,79 @@ impl Mixer {
         policy: VoicePolicy,
         priority: i32,
     ) -> AudioResult<()> {
-        if self.voices.len() >= self.config.max_voices {
-            self.steal(policy, priority, None, None)?;
-        }
-        let bus_limit = self
-            .buses
-            .iter()
-            .find(|candidate| candidate.id == bus)
-            .map(|candidate| candidate.config.max_voices)
-            .unwrap_or(usize::MAX);
-        let bus_voices = self
-            .voices
-            .iter()
-            .filter(|voice| voice.config.bus == bus)
-            .count();
-        if bus_limit != 0 && bus_voices >= bus_limit {
-            self.steal(policy, priority, Some(bus), None)?;
-        }
-        if let Some(group) = group {
-            let group_limit = self
-                .group_limits
-                .iter()
-                .find(|(candidate, _)| *candidate == group)
-                .map(|(_, limit)| *limit)
-                .unwrap_or(0);
-            let group_voices = self
-                .voices
-                .iter()
-                .filter(|voice| voice.config.group == Some(group))
-                .count();
-            if group_limit != 0 && group_voices >= group_limit {
-                self.steal(policy, priority, None, Some(group))?;
+        // `0` means no limit here, as in the settings.
+        let bus_limit = self.bus(bus).map_or(0, |bus| bus.max_voices);
+        let group_limit = group.and_then(|group| self.group_limit(group)).unwrap_or(0);
+        let in_bus = |voice: &Voice| voice.config.bus == bus;
+        let in_group = |voice: &Voice| group.is_some() && voice.config.group == group;
+        let may_stop = |voice: &Voice| match policy {
+            VoicePolicy::Reject => false,
+            VoicePolicy::StealOldest => true,
+            VoicePolicy::StealLowestPriority => voice.config.priority < priority,
+        };
+
+        let (mut bus_voices, mut group_voices) = (0, 0);
+        // Voices that may be stopped: on the bus, in the group, in both.
+        let (mut of_bus, mut of_group, mut of_both, mut of_all) = (0, 0, 0, 0);
+        for voice in &self.voices {
+            let (in_bus, in_group) = (in_bus(voice), in_group(voice));
+            bus_voices += usize::from(in_bus);
+            group_voices += usize::from(in_group);
+            if may_stop(voice) {
+                of_all += 1;
+                of_bus += usize::from(in_bus);
+                of_group += usize::from(in_group);
+                of_both += usize::from(in_bus && in_group);
             }
         }
+        // How many voices are too many once the new one plays.
+        let excess = |voices: usize, limit: usize| match limit {
+            0 => 0,
+            limit => (voices + 1).saturating_sub(limit),
+        };
+        let too_many = excess(self.voices.len(), self.config.max_voices);
+        let bus_excess = excess(bus_voices, bus_limit);
+        let group_excess = excess(group_voices, group_limit);
+        if too_many == 0 && bus_excess == 0 && group_excess == 0 {
+            return Ok(());
+        }
+        if too_many > of_all || bus_excess > of_bus || group_excess > of_group {
+            return Err(AudioError::VoiceLimit);
+        }
+
+        let both = of_both.min(bus_excess).min(group_excess);
+        let (bus_only, group_only) = (bus_excess - both, group_excess - both);
+        let any = too_many.saturating_sub(both + bus_only + group_only);
+        self.choose(both, policy, |v| may_stop(v) && in_bus(v) && in_group(v));
+        self.choose(bus_only, policy, |v| may_stop(v) && in_bus(v));
+        self.choose(group_only, policy, |v| may_stop(v) && in_group(v));
+        self.choose(any, policy, may_stop);
+        let stolen = self.silence_where(|voice| voice.stolen);
+        self.diagnostics.voices_stolen = self.diagnostics.voices_stolen.saturating_add(stolen);
         Ok(())
     }
-    fn steal(
-        &mut self,
-        policy: VoicePolicy,
-        priority: i32,
-        bus_scope: Option<BusId>,
-        group_scope: Option<VoiceGroup>,
-    ) -> AudioResult<()> {
-        if policy == VoicePolicy::Reject {
-            return Err(AudioError::VoiceLimit);
+    /// Marks the `count` least important of the voices that `matches` and
+    /// aren't marked yet.
+    fn choose(&mut self, count: usize, policy: VoicePolicy, matches: impl Fn(&Voice) -> bool) {
+        if count == 0 {
+            return;
         }
-        let mut victim: Option<(usize, i32, u64)> = None;
+        self.candidates.clear();
         for (index, voice) in self.voices.iter().enumerate() {
-            if let Some(bus) = bus_scope
-                && voice.config.bus != bus
-            {
-                continue;
-            }
-            if let Some(group) = group_scope
-                && voice.config.group != Some(group)
-            {
-                continue;
-            }
-            let candidate = (index, voice.config.priority, voice.sequence);
-            let replace = match victim {
-                None => true,
-                Some((_, old_priority, old_sequence)) => match policy {
-                    VoicePolicy::StealOldest => candidate.2 < old_sequence,
-                    _ => {
-                        candidate.1 < old_priority
-                            || (candidate.1 == old_priority && candidate.2 < old_sequence)
-                    }
-                },
-            };
-            if replace {
-                victim = Some(candidate);
+            if !voice.stolen && matches(voice) {
+                let priority = match policy {
+                    VoicePolicy::StealOldest => 0,
+                    _ => voice.config.priority,
+                };
+                self.candidates.push((priority, voice.handle.id, index));
             }
         }
-        let Some((index, victim_priority, _)) = victim else {
-            return Err(AudioError::VoiceLimit);
-        };
-        if policy == VoicePolicy::StealLowestPriority && priority <= victim_priority {
-            return Err(AudioError::VoiceLimit);
+        if count < self.candidates.len() {
+            self.candidates.select_nth_unstable(count);
         }
-        let voice = self.voices.remove(index);
-        self.silence(voice);
-        self.diagnostics.voices_stolen = self.diagnostics.voices_stolen.saturating_add(1);
-        Ok(())
+        for &(.., index) in self.candidates.iter().take(count) {
+            self.voices[index].stolen = true;
+        }
     }
 
     fn voice_index(&self, handle: &VoiceHandle) -> Option<usize> {
@@ -1084,8 +1102,8 @@ impl Mixer {
             return None;
         }
         self.voices
-            .iter()
-            .position(|voice| voice.handle.id == handle.id)
+            .binary_search_by_key(&handle.id, |voice| voice.handle.id)
+            .ok()
     }
     /// The live voice of a handle that this mixer or its engine made.
     fn voice_mut(&mut self, handle: &VoiceHandle) -> Option<&mut Voice> {
@@ -1104,27 +1122,22 @@ impl Mixer {
         true
     }
     /// Marks a removed voice as stopped, and fades it out if gains ramp.
-    fn silence(&mut self, mut voice: Voice) {
-        voice.handle.set_status(VoiceStatus::Stopped);
-        if self.config.gain_ramp_frames > 0
-            && !voice.gains.is_silent()
-            && self.ending.len() < self.ending.capacity()
-        {
-            voice.stopping = true;
-            self.ending.push(voice);
+    fn silence(&mut self, voice: Voice) {
+        fade_away(&mut self.ending, self.config.gain_ramp_frames, voice);
+    }
+    /// Removes and [`silence`](Self::silence)s voices, and returns how many.
+    fn silence_where(&mut self, matches: impl Fn(&Voice) -> bool) -> u64 {
+        let ramp = self.config.gain_ramp_frames;
+        let mut count = 0;
+        for voice in self.voices.extract_if(.., |voice| matches(voice)) {
+            fade_away(&mut self.ending, ramp, voice);
+            count += 1;
         }
+        count
     }
     fn stop_where(&mut self, matches: impl Fn(&Voice) -> bool) {
-        let mut index = 0;
-        while index < self.voices.len() {
-            if matches(&self.voices[index]) {
-                let voice = self.voices.remove(index);
-                self.silence(voice);
-                self.diagnostics.voices_stopped = self.diagnostics.voices_stopped.saturating_add(1);
-            } else {
-                index += 1;
-            }
-        }
+        let stopped = self.silence_where(&matches);
+        self.diagnostics.voices_stopped = self.diagnostics.voices_stopped.saturating_add(stopped);
         // Tails of voices that had already ended.
         if self.config.gain_ramp_frames == 0 {
             self.ending.retain(|voice| !matches(voice));
@@ -1319,6 +1332,14 @@ impl Mixer {
         }
         writer.finalize()?;
         Ok(())
+    }
+}
+
+fn fade_away(ending: &mut Vec<Voice>, ramp: u32, mut voice: Voice) {
+    voice.handle.set_status(VoiceStatus::Stopped);
+    if ramp > 0 && !voice.gains.is_silent() && ending.len() < ending.capacity() {
+        voice.stopping = true;
+        ending.push(voice);
     }
 }
 

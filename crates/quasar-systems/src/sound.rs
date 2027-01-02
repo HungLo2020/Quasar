@@ -173,6 +173,8 @@ struct Voice {
     group: String,
     looping: bool,
     rate: f32,
+    /// Which reading of the file it plays ([`quasar_assets::Cached`]).
+    revision: u64,
     tuning: Tuning,
 }
 
@@ -229,6 +231,9 @@ pub struct Sounds {
     master: Option<f32>,
     listener: Option<Listener>,
     problems: BTreeMap<String, String>,
+    /// Files that broke off while they played, and which reading of them that
+    /// was: what loops waits until they change.
+    broken: HashMap<String, u64>,
     /// Game time not yet mixed by an output nobody hears, in frames.
     left: f64,
     /// The loudest sample since the last look, of an output nobody hears.
@@ -317,12 +322,14 @@ impl Sounds {
         self.listener = None;
     }
 
-    fn file(&mut self, files: &AssetFiles, path: &str) -> Loaded {
+    /// The sound of a file, and the number of this reading of it.
+    fn file(&mut self, files: &AssetFiles, path: &str) -> (Loaded, u64) {
         let read = |files: &AssetFiles, path: &str| match AHEAD.take(files, path) {
             Some(sound) => Ok(sound),
             None => load(files, path),
         };
-        self.files.get(files, path, read).content.clone()
+        let file = self.files.get(files, path, read);
+        (file.content.clone(), file.revision)
     }
 
     fn bus(&mut self, group: &str, settings: &SoundSettings) -> AudioResult<BusId> {
@@ -373,7 +380,11 @@ impl Sounds {
         tuning: Tuning,
         settings: &SoundSettings,
     ) -> Result<Voice, Refused> {
-        let (kind, rate) = self.file(files, &sound.file).map_err(Refused::File)?;
+        let (content, revision) = self.file(files, &sound.file);
+        let (kind, rate) = content.map_err(Refused::File)?;
+        if sound.looping && self.broken.get(&sound.file) == Some(&revision) {
+            return Err(Refused::Broken);
+        }
         let source = match kind {
             SoundKind::Clip(clip) => SoundSource::Clip(clip),
             SoundKind::Stream(stream) => SoundSource::Stream(stream),
@@ -409,6 +420,7 @@ impl Sounds {
             group: sound.group.clone(),
             looping: sound.looping,
             rate,
+            revision,
             // Voices always start unpaused.
             tuning: Tuning {
                 paused: false,
@@ -470,6 +482,8 @@ impl Sounds {
 
 enum Refused {
     File(String),
+    /// It broke off before and hasn't changed since.
+    Broken,
     Mixer(AudioError),
 }
 
@@ -624,9 +638,16 @@ fn play(
             let at = voice.handle.position_frames() as f32 / voice.rate;
             match voice.handle.status() {
                 VoiceStatus::Finished => {
+                    let broke = voice.handle.error().map(str::to_owned);
+                    let (looping, revision) = (voice.looping, voice.revision);
                     sounds.voices.remove(&entity);
-                    state.finished = true;
                     state.time = at;
+                    // What loops goes on once its file is another one.
+                    state.finished = !(looping && broke.is_some());
+                    if let Some(why) = broke {
+                        sounds.broken.insert(sound.file.clone(), revision);
+                        sounds.problem(&sound.file, why);
+                    }
                 }
                 // Another sound took its place.
                 VoiceStatus::Stopped => {
@@ -648,7 +669,7 @@ fn play(
         } else if !state.finished && !sound.file.is_empty() {
             if tuning.paused {
                 // Ready for when it plays.
-                if let Err(why) = sounds.file(&root.0, &sound.file) {
+                if let Err(why) = sounds.file(&root.0, &sound.file).0 {
                     sounds.problem(&sound.file, why);
                 }
                 continue;
@@ -666,7 +687,7 @@ fn play(
                         state.finished = true;
                     }
                 }
-                Err(Refused::Mixer(AudioError::QueueFull)) => {}
+                Err(Refused::Broken | Refused::Mixer(AudioError::QueueFull)) => {}
                 Err(Refused::Mixer(e)) => {
                     if !sound.looping {
                         state.finished = true;

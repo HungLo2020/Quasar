@@ -167,6 +167,11 @@ pub struct EngineDiagnostics {
     pub queue_occupancy: usize,
     /// Commands rejected by the callback (invalid arguments or limits).
     pub command_errors: u64,
+    /// How often the audio thread left commands waiting for its next round,
+    /// because applying all of them would have held up the sound. If it keeps
+    /// growing, the game sends more than can be applied: it starts and stops
+    /// too many sounds, or sets values more often than they change.
+    pub command_backlogs: u64,
     /// Set when the backend reports a stream/device failure.
     pub device_lost: bool,
     /// Last backend error text, if any.
@@ -212,6 +217,7 @@ struct Shared {
     clipped: AtomicU64,
     peak_bits: AtomicU32,
     command_errors: AtomicU64,
+    command_backlogs: AtomicU64,
     device_lost: AtomicBool,
     error: Mutex<Option<String>>,
     sample_rate: u32,
@@ -266,6 +272,7 @@ impl Shared {
             },
             queue_occupancy,
             command_errors: self.command_errors.load(Ordering::Relaxed),
+            command_backlogs: self.command_backlogs.load(Ordering::Relaxed),
             device_lost: self.device_lost.load(Ordering::Relaxed),
             error: self
                 .error
@@ -313,8 +320,31 @@ enum Command {
     Shutdown,
 }
 
+impl Command {
+    /// What it costs the callback while `voices` are active, in voices looked
+    /// at.
+    fn work(&self, voices: usize) -> usize {
+        match self {
+            // These go through all voices or move them.
+            Self::Play { .. }
+            | Self::Stop(_)
+            | Self::StopAll
+            | Self::StopBus(_)
+            | Self::RemoveBus(_)
+            | Self::Paused(_)
+            | Self::Shutdown => 16 + voices,
+            _ => 4,
+        }
+    }
+}
+
 /// Real-time audio engine. It owns a bounded command queue and a dedicated
 /// device-owner thread; ordinary control calls are non-blocking (`try_send`).
+///
+/// The audio thread applies the waiting commands in order before it mixes its
+/// next buffer. It spends at most about a tenth of its time on them, so after a
+/// very large burst some take effect one or a few buffers later
+/// ([`EngineDiagnostics::command_backlogs`]).
 ///
 /// CPAL streams are deliberately created and destroyed on one thread because
 /// some backends mark them `!Send`. The handle itself is `Send + Sync`, so a
@@ -942,6 +972,7 @@ impl Start<'_> {
             clipped: AtomicU64::new(0),
             peak_bits: AtomicU32::new(0),
             command_errors: AtomicU64::new(0),
+            command_backlogs: AtomicU64::new(0),
             device_lost: AtomicBool::new(false),
             error: Mutex::new(None),
             sample_rate: opened.sample_rate,
@@ -975,6 +1006,11 @@ impl Start<'_> {
     }
 }
 
+/// How much work commands may make for each frame that is mixed, in voices
+/// looked at. That takes about 20 ns for one, so this is about a tenth of the
+/// time a frame lasts.
+const WORK_PER_FRAME: usize = 80;
+
 /// The mixer and its commands, owned by a backend's callback.
 struct Playing {
     mixer: Mixer,
@@ -982,9 +1018,23 @@ struct Playing {
     shared: Arc<Shared>,
 }
 impl Playing {
-    /// Applies waiting commands. Called once per callback.
-    fn begin(&mut self) {
-        while let Ok(command) = self.commands.try_recv() {
+    /// Applies waiting commands. Called once per callback, with the frames
+    /// that it has to fill.
+    ///
+    /// What is sent meanwhile waits for the next callback, and so does what
+    /// would take too long for this one.
+    fn begin(&mut self, frames: usize) {
+        let mut work = frames.saturating_mul(WORK_PER_FRAME);
+        // At least one each time, however short the callback is.
+        for index in 0..self.commands.len() {
+            if index > 0 && work == 0 {
+                self.shared.command_backlogs.fetch_add(1, Ordering::Relaxed);
+                break;
+            }
+            let Ok(command) = self.commands.try_recv() else {
+                break;
+            };
+            work = work.saturating_sub(command.work(self.mixer.active_voices()));
             if apply_command(&mut self.mixer, command).is_err() {
                 self.shared.command_errors.fetch_add(1, Ordering::Relaxed);
             }
@@ -1073,6 +1123,132 @@ fn apply_command(mixer: &mut Mixer, command: Command) -> AudioResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn clip() -> SoundSource {
+        let clip = crate::Clip::from_samples(vec![0.1; 48_000], 1, 48_000, "clip");
+        SoundSource::Clip(clip.unwrap())
+    }
+
+    fn play(id: u64, source: SoundSource, start: Option<Frame>) -> (VoiceHandle, Command) {
+        let handle = VoiceHandle::new(id, Arc::new(()));
+        let command = Command::Play {
+            handle: handle.clone(),
+            source: source.prepare(crate::LoopMode::None).unwrap(),
+            renderer: None,
+            config: PlaybackConfig::default(),
+            start,
+        };
+        (handle, command)
+    }
+
+    fn playing(capacity: usize) -> (Sender<Command>, Playing) {
+        let (sender, receiver) = crossbeam_channel::bounded(capacity);
+        let config = EngineConfig {
+            max_voices: 1000,
+            ..Default::default()
+        };
+        let (playing, _) = silent::open(&Start {
+            config: &config,
+            receiver,
+            token: Arc::new(()),
+        })
+        .unwrap();
+        (sender, playing)
+    }
+
+    /// Queues a command whenever the audio thread looks at it.
+    struct Refills(Sender<Command>);
+    impl crate::ProceduralSource for Refills {
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn channels(&self) -> u16 {
+            let next = SoundSource::Procedural(Box::new(Refills(self.0.clone())));
+            let _ = self.0.try_send(play(1, next, None).1);
+            1
+        }
+        fn next_frame(&mut self, _: &mut [f32]) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn commands_sent_during_a_callback_wait_for_the_next() {
+        let (sender, mut playing) = playing(8);
+        let first = SoundSource::Procedural(Box::new(Refills(sender.clone())));
+        sender.try_send(play(1, first, None).1).unwrap();
+        for round in 1..4 {
+            playing.begin(480);
+            assert_eq!(playing.mixer.active_voices(), round);
+            assert!(!sender.is_empty());
+        }
+        // New ones are no backlog.
+        assert_eq!(playing.shared.command_backlogs.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_large_burst_is_spread_over_callbacks_in_order() {
+        let (sender, mut playing) = playing(1000);
+        let mut output = vec![0.0; 2 * 48];
+        let mut round = |playing: &mut Playing| {
+            playing.begin(48);
+            playing.render(&mut output);
+            assert!(output.iter().all(|sample| sample.is_finite()));
+        };
+        let started: Vec<_> = (1..=600)
+            .map(|id| {
+                let (handle, command) = play(id, clip(), None);
+                sender.try_send(command).unwrap();
+                handle
+            })
+            .collect();
+        // Due before its turn comes.
+        let (scheduled, command) = play(601, clip(), Some(60));
+        sender.try_send(command).unwrap();
+        sender.try_send(Command::StopAll).unwrap();
+        let (last, command) = play(602, clip(), None);
+        sender.try_send(command).unwrap();
+
+        round(&mut playing);
+        let first = playing.mixer.active_voices();
+        assert!((10..200).contains(&first), "{first}");
+        let mut before = first;
+        let mut rounds = 1;
+        while !sender.is_empty() {
+            round(&mut playing);
+            rounds += 1;
+            assert!(rounds < 200);
+            let now = playing.mixer.active_voices();
+            // Later ones cost more, as there are more voices.
+            assert!(now.saturating_sub(before) <= first, "{now} {before}");
+            before = now;
+        }
+        assert!(started.iter().all(|voice| !voice.is_active()));
+        assert!(!scheduled.is_active() && last.is_active());
+        let diagnostics = playing.mixer.diagnostics();
+        assert_eq!(diagnostics.voices_stopped, 601);
+        assert_eq!(diagnostics.late_starts, 1);
+        assert_eq!(
+            playing.shared.command_backlogs.load(Ordering::Relaxed),
+            rounds - 1
+        );
+    }
+
+    #[test]
+    fn what_a_game_sends_in_a_frame_is_applied_at_once() {
+        let (sender, mut playing) = playing(1000);
+        for id in 1..=64 {
+            sender.try_send(play(id, clip(), None).1).unwrap();
+        }
+        for index in 0..900 {
+            sender
+                .try_send(Command::Master(index as f32 / 900.0))
+                .unwrap();
+        }
+        playing.begin(480);
+        assert!(sender.is_empty());
+        assert_eq!(playing.shared.command_backlogs.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn only_a_missed_start_time_counts_as_late() {

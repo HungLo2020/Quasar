@@ -52,7 +52,7 @@ pub(super) fn run(mut playing: Playing, shutdown: &Receiver<()>) {
     let mut start = Instant::now();
     let mut played = 0u64;
     loop {
-        playing.begin();
+        playing.begin(frames);
         let mut left = frames;
         while left > 0 {
             let now = left.min(MIX_FRAMES);

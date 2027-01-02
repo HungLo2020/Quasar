@@ -224,6 +224,70 @@ fn missing_files_are_told_and_found_later() {
     assert_eq!(app.world().resource::<Sounds>().device(), None);
 }
 
+/// An Ogg file that is long enough to be decoded while it plays.
+fn long_ogg() -> Vec<u8> {
+    let mut file = include_bytes!("../../quasar-audio/test-data/tone.ogg").to_vec();
+    // Pages of a stream that nobody reads.
+    for number in 0u32..5 {
+        let mut page = b"OggS\0\0".to_vec();
+        page.extend([0; 8]);
+        page.extend(99u32.to_le_bytes());
+        page.extend(number.to_le_bytes());
+        page.extend([0; 4]);
+        page.push(255);
+        page.extend([255; 255]);
+        page.extend([0; 255 * 255]);
+        let sum = page.iter().fold(0, |sum, &byte| {
+            (0..8).fold(sum ^ (u32::from(byte) << 24), |sum: u32, _| {
+                (sum << 1) ^ if sum >> 31 == 1 { 0x04c1_1db7 } else { 0 }
+            })
+        });
+        page[22..26].copy_from_slice(&sum.to_le_bytes());
+        file.extend(page);
+    }
+    file
+}
+
+#[test]
+fn music_waits_when_its_file_breaks_and_goes_on_with_a_new_one() {
+    let (dir, mut app) = game();
+    let replace = |bytes: &[u8]| {
+        let new = dir.path().join("new");
+        std::fs::write(&new, bytes).unwrap();
+        std::fs::rename(new, dir.path().join("music.ogg")).unwrap();
+    };
+    replace(&long_ogg());
+    let music = app.world_mut().spawn(Sound::music("music.ogg")).id();
+    let problem = |app: &App| {
+        let sounds = app.world().resource::<Sounds>();
+        sounds.problems().next().map(str::to_owned)
+    };
+    let wait = |app: &mut App, done: &dyn Fn(&App) -> bool| {
+        let start = std::time::Instant::now();
+        while !done(app) {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            app.frame(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    wait(&mut app, &|app| state(app, music).time > 0.1);
+    assert_eq!(problem(&app), None);
+
+    // It loops into a file that has nothing to play after its start.
+    let broken = [b"OggS".to_vec(), vec![0; 300_000]].concat();
+    replace(&broken);
+    wait(&mut app, &|app| problem(app).is_some());
+    assert!(problem(&app).unwrap().starts_with("music.ogg: "));
+    seconds(&mut app, 0.5);
+    assert!(!state(&app, music).finished);
+    assert_eq!(app.world().resource::<Sounds>().playing(), 0);
+
+    replace(&long_ogg());
+    wait(&mut app, &|app| {
+        app.world().resource::<Sounds>().playing() == 1 && problem(app).is_none()
+    });
+}
+
 #[test]
 fn many_effects_at_once_never_stop_the_music() {
     let (_dir, mut app) = game();

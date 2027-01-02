@@ -22,6 +22,11 @@ use std::{
 const STREAM_CHUNK_FRAMES: usize = 1024;
 const STREAM_QUEUE_DEPTH: usize = 4;
 
+/// A chunk of frames, or why there are no more.
+type Decoded = Result<Vec<[f32; 2]>, Arc<str>>;
+/// Channels and sample rate.
+type Shape = (u16, u32);
+
 #[derive(Clone)]
 enum Input {
     File(PathBuf),
@@ -47,6 +52,13 @@ struct StreamSpec {
 /// A file- or memory-backed stream of any enabled [`AudioFormat`] but WAV. Starting a voice spawns a
 /// bounded decoder thread; dropping the last stream voice closes the channel and
 /// lets the thread exit.
+///
+/// A file is opened again for each voice and each time it loops. If it was
+/// replaced in between, the new content plays as long as its channels and
+/// sample rate are those the source was made with. Otherwise the voice ends,
+/// [`VoiceHandle::error`](crate::VoiceHandle::error) says why, and
+/// [`MixerDiagnostics::decode_errors`](crate::MixerDiagnostics::decode_errors)
+/// counts it. Make a new `StreamSource` after replacing a file.
 #[derive(Clone)]
 pub struct StreamSource {
     spec: Arc<StreamSpec>,
@@ -122,11 +134,10 @@ impl StreamSource {
         let (sender, receiver) = crossbeam_channel::bounded(STREAM_QUEUE_DEPTH);
         let input = self.spec.input.clone();
         let format = self.spec.format;
-        let channels = self.spec.channels;
-        let sample_rate = self.spec.sample_rate;
+        let expected @ (channels, sample_rate) = (self.spec.channels, self.spec.sample_rate);
         std::thread::Builder::new()
             .name("quasar-audio-stream".into())
-            .spawn(move || stream_worker(input, format, looping, channels, sender))
+            .spawn(move || stream_worker(input, format, looping, expected, sender))
             .map_err(|error| AudioError::Device(format!("start stream decoder: {error}")))?;
         Ok(StreamReader {
             receiver,
@@ -146,41 +157,36 @@ fn stream_worker(
     input: Input,
     format: AudioFormat,
     looping: LoopMode,
-    channels: u16,
-    sender: Sender<Result<Vec<[f32; 2]>, AudioError>>,
+    expected: Shape,
+    sender: Sender<Decoded>,
 ) {
+    if let Err(error) = decode(&input, format, looping, expected, &sender) {
+        let _ = sender.send(Err(error.to_string().into()));
+    }
+}
+
+/// Decodes until the end, or until nobody listens any more.
+fn decode(
+    input: &Input,
+    format: AudioFormat,
+    looping: LoopMode,
+    expected: Shape,
+    sender: &Sender<Decoded>,
+) -> AudioResult<()> {
     let mut skip_after_loop = false;
     loop {
-        let mut decoder = match ChunkDecoder::open(&input, format, channels) {
-            Ok(decoder) => decoder,
-            Err(error) => {
-                let _ = sender.send(Err(error));
-                return;
-            }
-        };
+        let mut decoder = ChunkDecoder::open(input, format, expected)?;
         let mut emitted = 0u64;
         if skip_after_loop {
             let skip = match looping {
                 LoopMode::Region(region) => region.start,
                 _ => 0,
             };
-            if let Err(error) = decoder.skip(skip) {
-                let _ = sender.send(Err(error));
-                return;
-            }
+            decoder.skip(skip)?;
             emitted = skip;
         }
         let first = emitted;
-        loop {
-            let chunk = match decoder.next_chunk(STREAM_CHUNK_FRAMES) {
-                Ok(Some(chunk)) => chunk,
-                Ok(None) => break,
-                Err(error) => {
-                    let _ = sender.send(Err(error));
-                    return;
-                }
-            };
-            let mut chunk = chunk;
+        while let Some(mut chunk) = decoder.next_chunk(STREAM_CHUNK_FRAMES)? {
             if let LoopMode::Region(region) = looping {
                 if emitted >= region.end {
                     break;
@@ -192,7 +198,7 @@ fn stream_worker(
             }
             emitted = emitted.saturating_add(chunk.len() as u64);
             if sender.send(Ok(chunk)).is_err() {
-                return;
+                return Ok(());
             }
             if let LoopMode::Region(region) = looping
                 && emitted >= region.end
@@ -203,10 +209,10 @@ fn stream_worker(
         if emitted == first {
             // Nothing to play: the stream is empty, or its loop starts at its
             // end. Another pass would not send anything either.
-            return;
+            return Ok(());
         }
         match looping {
-            LoopMode::None => return,
+            LoopMode::None => return Ok(()),
             LoopMode::Whole => {}
             LoopMode::Region(_) => skip_after_loop = true,
         }
@@ -220,13 +226,19 @@ struct ChunkDecoder {
     eof: bool,
 }
 impl ChunkDecoder {
-    fn open(input: &Input, format: AudioFormat, channels: u16) -> AudioResult<Self> {
+    fn open(input: &Input, format: AudioFormat, expected: Shape) -> AudioResult<Self> {
         let packets = packets::open(format, input.open()?)?;
-        if packets.channels() != channels {
-            return Err(AudioError::Decode(
-                "stream channel layout changed while reopening".into(),
-            ));
+        let found = (packets.channels(), packets.sample_rate());
+        if found != expected {
+            // The voice is set up for the old format, and would play the new
+            // one at a wrong speed.
+            return Err(AudioError::Decode(format!(
+                "the file was replaced: it had {} channels at {} Hz and has {} at {} Hz now; \
+                 make a new StreamSource for it",
+                expected.0, expected.1, found.0, found.1
+            )));
         }
+        let channels = expected.0;
         Ok(Self {
             packets,
             channels,
@@ -282,14 +294,14 @@ impl ChunkDecoder {
 }
 
 pub(crate) struct StreamReader {
-    receiver: Receiver<Result<Vec<[f32; 2]>, AudioError>>,
+    receiver: Receiver<Decoded>,
     /// Decoded frames that are still needed, starting at frame `base`.
     frames: Vec<[f32; 2]>,
     base: u64,
     channels: u16,
     sample_rate: u32,
     done: bool,
-    error: Option<String>,
+    error: Option<Arc<str>>,
 }
 /// Frames that a voice can read now, from [`StreamReader::window`].
 pub(crate) struct StreamWindow<'a> {
@@ -308,8 +320,8 @@ impl StreamReader {
     pub(crate) fn channels(&self) -> u16 {
         self.channels
     }
-    pub(crate) fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+    pub(crate) fn error(&self) -> Option<&Arc<str>> {
+        self.error.as_ref()
     }
     /// The decoded frames around source frame `index`, after receiving what
     /// the decoder has ready until the window reaches `end`.
@@ -329,7 +341,7 @@ impl StreamReader {
                     self.frames.extend_from_slice(&frames);
                 }
                 Ok(Err(error)) => {
-                    self.error = Some(error.to_string());
+                    self.error = Some(error);
                     self.done = true;
                 }
                 Err(crossbeam_channel::TryRecvError::Empty) => break,
@@ -353,12 +365,13 @@ mod tests {
     #[test]
     fn a_loop_that_starts_at_the_end_plays_the_stream_once() {
         const TONE: &[u8] = include_bytes!("../test-data/tone.ogg");
-        let channels = StreamSource::from_bytes(TONE, "tone").unwrap().channels();
+        let tone = StreamSource::from_bytes(TONE, "tone").unwrap();
+        let expected = (tone.channels(), tone.sample_rate());
         let play = |looping| {
             let (sender, receiver) = crossbeam_channel::bounded(STREAM_QUEUE_DEPTH);
             std::thread::spawn(move || {
                 let input = Input::Memory(TONE.into());
-                stream_worker(input, AudioFormat::Ogg, looping, channels, sender);
+                stream_worker(input, AudioFormat::Ogg, looping, expected, sender);
             });
             let mut frames = 0;
             loop {

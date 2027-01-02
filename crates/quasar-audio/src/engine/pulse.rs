@@ -664,8 +664,8 @@ unsafe extern "C" fn on_write(stream: *mut c_void, bytes: usize, data: *mut c_vo
     let callback = unsafe { &mut *data.cast::<Callback>() };
     // A panic, for example in a game's spatial model, must not unwind into C.
     let result = catch_unwind(AssertUnwindSafe(|| {
-        callback.playing.begin();
         let frame = usize::from(callback.playing.shared.channels) * size_of::<f32>();
+        callback.playing.begin(bytes / frame);
         let mut left = bytes / frame * frame;
         while left > 0 {
             let mut buffer = null_mut();

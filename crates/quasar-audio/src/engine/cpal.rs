@@ -173,7 +173,7 @@ where
         .build_output_stream::<T, _, _>(
             config,
             move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-                playing.begin();
+                playing.begin(data.len() / channels);
                 for data in data.chunks_mut(mixed.len()) {
                     let whole = data.len() / channels * channels;
                     let (data, rest) = data.split_at_mut(whole);
