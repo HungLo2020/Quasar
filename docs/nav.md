@@ -328,13 +328,22 @@ if let Some(path) = grid.find_smoothed_path(from, to, SearchOptions::default()).
 }
 ```
 
-`Grid<3>` does the same in three dimensions. By default paths may go diagonally
-but not cut the corner of a blocked cell; change that with `set_diagonal` and
-`set_corner_cutting`. `find_path` returns every cell, `find_smoothed_path` only
-the corners. Cells cost 1 unless set.
+`Grid<3>` does the same in three dimensions. By default diagonal steps are
+enabled and corner cutting is disabled; change those rules with
+`set_diagonal` and `set_corner_cutting`. `find_path` returns every cell, `find_smoothed_path` only
+the corners. Cells cost 1 unless set. The graph charges the destination
+cell's cost; a diagonal across any number of axes currently costs √2 times
+that cost. Straight-line smoothing considers the distance and terrain cost
+along the line, but the returned cost remains that of the original route.
+In 3D, the current no-corner-cutting check covers the face neighbours of
+the starting cell, not every voxel touching a three-axis corner; do not
+treat a grid path as a swept-volume collision check.
 
 `Grid::version` changes with every change to the grid, so agents can replan only
-when it differs from the last time. A grid can have up to 16 million cells.
+when it differs from the last time. A grid can have up to 16,777,216 cells.
+High-rank grids are not practical: neighbour enumeration grows as 3 raised
+to the number of dimensions, even for axes of length one. Prefer 2D or
+3D grids for ordinary navigation.
 
 `SearchOptions` limits the visited cells and the total cost, and takes a flag
 that cancels a search from another thread. `SearchOutcome` says whether the
@@ -397,9 +406,12 @@ match Steering::default().steer_on_grid(&field, &grid, zombie, player) {
 }
 ```
 
-After changing cells, call `update_region` with them. It repairs only the
-affected part of the field. `Steering::steer` takes your own line-of-sight tests,
-such as a physics raycast.
+After changing cells, call `update_region` with every changed cell (blocking
+or cost) from the same grid. It repairs the affected paths. If the grid is
+replaced or its movement rules change, use `set_goals` instead: it rebuilds
+a stale field. Check `is_stale` before using a field with a grid that may
+have changed; path and gradient queries do not themselves repair it.
+`Steering::steer` takes your own line-of-sight tests, such as a physics raycast.
 
 ### Agents in a physics world
 

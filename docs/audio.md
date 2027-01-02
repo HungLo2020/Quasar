@@ -158,11 +158,14 @@ returns the result of admission directly. Monitor the handle and diagnostics
 when it matters whether a sound actually started.
 
 The audio thread applies waiting commands in order before it mixes its next
-buffer, and spends at most about a tenth of its time on them. What a game sends
-in a frame is normally applied at once. After a burst of hundreds of starts and
-stops the rest follows with the next buffers, so a `play_at` among them can
-start late. `EngineDiagnostics::command_backlogs` counts how often that
-happened. If it keeps growing, send fewer commands.
+buffer. Its per-buffer work budget estimates cost from the command and number
+of voices, targeting about a tenth of the buffer's time; it is not a measured
+wall-clock deadline. Commands queued during processing wait for the next
+buffer, and at least one waiting command is applied even if it exceeds the
+budget. After a large burst the rest follows with the next buffers, so a
+`play_at` among them can start late. `EngineDiagnostics::command_backlogs`
+counts processing rounds that hit the budget with commands left waiting.
+If it keeps growing, send fewer commands.
 
 `pitch` and `speed` both change the playback rate. There is no time-stretching
 that keeps the pitch. `PlaybackConfig::with_variation` applies a small random
