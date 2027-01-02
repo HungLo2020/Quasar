@@ -28,9 +28,12 @@ app.insert_resource(AssetRoot::folder("my-game/assets"));
 Paths in scenes and components are relative to this folder and use `/` on every system,
 such as `textures/moss.png`. They can't leave the folder with `..` or a link.
 
-Materials, tile maps, sprite sheets and other text files are checked once a
-second and read again when you save them. Pictures are read once, until the
-source changes or the game restarts.
+Materials, tile maps, sprite sheets and other text files are checked about once a
+second and read again when a change is detected. For disk files the stamp uses
+modification time and length (or an editor draft's version), not a content hash.
+Replacing a file while retaining both metadata fields can go undetected; reset
+the source or clear the affected cache when that matters. Pictures are read once,
+until the source changes or the game restarts.
 
 ## Shipping one packed file
 
@@ -115,8 +118,11 @@ fn show_quest(root: Res<AssetRoot>, mut quests: ResMut<Quests>) {
 }
 ```
 
-If the closure reads other files through `files`, a change to any of them makes the value
-again. For many large files, `AssetCache::lasting()` stops checking the ones it could read.
+If the closure reads other files through `files`, the cache checks their stamps too.
+The normal check happens at most once a second, rather than on every frame.
+For many large files, `AssetCache::lasting()` stops checking successful loads until
+the asset source or draft generation changes. This cache is owned by the caller;
+use `retain` or `clear` when paths are no longer needed. It has no automatic size budget.
 
 Files that take long to load can be read on another thread while
 [a scene loads](scenes.md). Register a function for their endings in the `Preloads`
@@ -160,11 +166,17 @@ fn load_dialogue() -> Result<(), AssetError> {
 - A `Handle` keeps its value alive, also after the cache has dropped it. The cache drops
   the assets that weren't used for longest, and never one with a live handle, so it can
   exceed the budget. There is no limit until you set one.
-- A loader reads files next to its own with `read_relative`. They become dependencies of
-  the asset, and `invalidate(path, true)` then also drops everything that depends on a
-  file.
-- `LoadContext::copies` and `AssetServer::read_all` return every layer's copy of a file,
-  for files that packs add to instead of replacing, such as translations.
+- A loader reads files next to its own with `read_relative`. Successful reads become
+  dependencies of the asset; `invalidate(path, true)` drops their cached dependants.
+  Missing optional reads are tracked for remounts but are not currently followed
+  by explicit invalidation. If an optional file appears in a live folder, also
+  invalidate its consuming asset (or clear the cache).
+- `LoadContext::copies` and `AssetServer::read_all` return the visible layers' copies
+  of a file, lowest first, for data that packs add to instead of replacing, such
+  as translations. A hidden copy is left out. An empty successful result means
+  there were no visible copies; a failed read returns an error for the entire
+  operation, not a partial list. The limited form bounds each copy, not their total.
+  Do not treat a read error as equivalent to an empty stack.
 - `register_named` and `load_named` keep several configurations of one loader apart.
 - To change a loader's settings, register it again. What it had loaded is dropped from the
   cache, with everything that depends on it, and the next `load` uses the new settings.
@@ -222,6 +234,14 @@ for path in watcher.poll().paths {
 Handles from before the reload keep the old value, so replace them with the new one.
 `watchers_for_server` watches every folder that a server has mounted, including those of
 packs.
+
+The example handles ordinary file events. In a program, inspect the whole
+`WatchBatch`, including its `errors` and `dropped` count, before consuming paths.
+When events are lost or their scope is uncertain, rescan the mounted folders
+and invalidate the affected assets; use `clear_cache` and reload live handles if
+you cannot determine that scope. Invalidating a directory name does not currently
+invalidate every asset beneath it. The watcher reports paths, not a guarantee
+that all changes were observed.
 
 ## Bundles
 
