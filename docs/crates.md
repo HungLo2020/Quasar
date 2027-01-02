@@ -82,7 +82,7 @@ so use a git dependency and pin a
 | Crate | What it does | Guide |
 |---|---|---|
 | [`quasar-core`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-core) | Fixed timestep, seeded random numbers, noise, camera shake | [App runner](app-runner.md) |
-| [`quasar-math`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-math) | glam, with Quasar's coordinate conventions and projection helpers | [Architecture](architecture.md) |
+| [`quasar-math`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-math) | glam, with Quasar's coordinate conventions, projection helpers, and aiming | [Architecture](architecture.md), [Aiming](aiming.md) |
 | [`quasar-app`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-app) | Window and game loop without the ECS | [App runner](app-runner.md) |
 | [`quasar-window`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-window) | Windows, fullscreen, cursor and DPI | [Windows](windows.md) |
 | [`quasar-input`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-input) | Keyboard, mouse and gamepads, with rebindable actions | [Input](input.md) |

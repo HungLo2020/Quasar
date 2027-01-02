@@ -63,6 +63,7 @@ first 2D game](first-2d-game.md) if you prefer to work in the editor. The
 ## Gameplay
 
 - [Physics](physics.md) and [vehicles](vehicles.md)
+- [Aiming](aiming.md): turrets and searchlights
 - [Pathfinding](nav.md)
 - [Animation](animation.md)
 - [Spatial queries](spatial.md)

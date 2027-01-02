@@ -542,6 +542,7 @@ impl Plugin for StandardRenderPlugin {
                     extract_ui,
                 ),
             );
+        app.add_plugins(quasar_systems::aim::AimPlugin);
         app.add_plugins(quasar_systems::follow::FollowCameraPlugin);
         app.add_plugins(quasar_systems::models::ModelPlugin);
         app.add_plugins(quasar_systems::property_clips::PropertyClipPlugin);

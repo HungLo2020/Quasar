@@ -29,6 +29,8 @@ glTF models face +Z. `yaw_rotation_for(GLTF_FORWARD, yaw)` turns them to match.
 
 There are also `orthographic`, `unproject` and `screen_ray` for picking,
 `damp_factor` for smoothing that doesn't depend on the frame rate, and `Frustum`
-for visibility tests. The `serde` feature makes the types serializable.
+for visibility tests. `AimMount` turns a turret or a searchlight with limited speed
+and angles, and `lead` finds where to shoot to hit what moves: see
+[Aiming](../../docs/aiming.md). The `serde` feature makes the types serializable.
 
 In the `quasar` crate, use the `math` feature.

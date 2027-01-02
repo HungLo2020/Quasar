@@ -150,6 +150,10 @@ serde_json.workspace = true
 tempfile.workspace = true
 
 [[test]]
+name = "aim"
+required-features = ["physics-3d"]
+
+[[test]]
 name = "content"
 required-features = ["content-tools", "save-tools", "voxel"]
 

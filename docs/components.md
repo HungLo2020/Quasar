@@ -76,6 +76,7 @@ defaults as JSON.
 | [Audio](audio.md) | `Sound`, `SoundListener` |
 | [Physics](physics.md) | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint`, `Tie`, `Seat` |
 | [Vehicles](vehicles.md) | `Vehicle`, `Wheel`, `ChaseCamera` |
+| [Aiming](aiming.md) | `AimMount`, `AimBarrel`, `AimAt`, `Aimed` |
 | [Pathfinding](nav.md) | `Agent`, `NavLink` |
 | [Tile worlds](tile-worlds.md) | `TileMap`, `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
 | [Outdoor worlds](outdoor-worlds.md) | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Atmosphere`, `Water`, `Floats` |

@@ -9,6 +9,11 @@ pub const COMPONENTS: &[(&str, &str)] = &[
         "walks to a target by itself, around what is in the way",
     ),
     ("AgentTarget", "where an agent walks to"),
+    ("AimBarrel", "the part of a turret that goes up and down"),
+    (
+        "AimMount",
+        "turns to look at a target: a turret, a searchlight",
+    ),
     ("Animation", "plays a clip of the model or sprite sheet"),
     (
         "AnimationEvents",

@@ -9,10 +9,11 @@ description = "Shared vectors, quaternions and matrices (a glam re-export) with 
 
 [features]
 default = []
-serde = ["glam/serde"]
+serde = ["glam/serde", "dep:serde"]
 
 [dependencies]
 glam = { version = "0.33.12", default-features = false, features = ["std", "f64", "i32", "u32"] }
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -5,6 +5,8 @@
 //! (`quasar-physics`, `quasar-audio`, `quasar-ui`) know nothing of entities.
 //! This crate joins the two on `quasar-runtime`. Each part has a feature:
 //!
+//! - `physics-2d`, `physics-3d` or `sprites`: `aim::AimPlugin`, which the
+//!   physics and the standard renderer add by themselves
 //! - `content`: `content::ContentPlugin`
 //! - `multiplayer`: `multiplayer::MultiplayerPlugin`
 //! - `models`: `models::ModelPlugin`, which the standard renderer adds by
@@ -29,6 +31,8 @@
 //! - `water`: `water::WaterPlugin`, which the 3D physics and the render
 //!   plugin add by themselves
 
+#[cfg(any(feature = "physics-2d", feature = "physics-3d", feature = "sprites"))]
+pub mod aim;
 #[cfg(feature = "sprites")]
 pub mod animator;
 #[cfg(feature = "behaviour-trees")]

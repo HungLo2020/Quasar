@@ -6,7 +6,9 @@ pub use glam::{
     Vec4,
 };
 
+mod aim;
 mod frustum;
+pub use aim::{Aim, AimMount, Flight, Lead, Shot, lead, lead_by};
 pub use frustum::Frustum;
 
 use std::f32::consts::{PI, TAU};

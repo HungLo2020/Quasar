@@ -81,6 +81,7 @@ macro_rules! is_like {
 }
 use is_like;
 
+pub mod aim;
 pub mod animator;
 pub mod assets;
 pub mod behaviour;
@@ -118,6 +119,7 @@ pub mod view;
 pub mod voxel;
 pub mod water;
 
+pub use aim::{AimAt, AimBarrel, AimMount, AimTarget, Aimed};
 pub use animator::{Animator, AnimatorClip, AnimatorState};
 pub use assets::{AssetRoot, Preloads};
 pub use behaviour::{
@@ -302,6 +304,10 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Light>()
             .register_component::<Lighting2d>()
             .with_default::<Lighting2d>()
+            .register_component::<AimMount>()
+            .with_default::<AimMount>()
+            .register_component::<AimBarrel>()
+            .with_default::<AimBarrel>()
             .register_component::<FollowCamera>()
             .with_default::<FollowCamera>()
             .register_component::<Light2d>()

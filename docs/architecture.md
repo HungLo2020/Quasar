@@ -52,6 +52,7 @@ has to move into the library, not a pattern to follow.
 | Library | Components that use it | Only in the library | Still in the component |
 |---|---|---|---|
 | `quasar-physics` | `Body`, `Velocity`, `Force`, `Collider`, `Touching`, `Joint`, `Tie`, `Character`, `CharacterState`, `Vehicle`, `VehicleState`, `Wheel`, `WheelState`, `Seat`, `Sitting` | Raw Rapier handles, snapshots, smooth voxel ground | |
+| `quasar-math` | `AimMount`, `AimBarrel`, `AimAt`, `Aimed` | Vectors, matrices, projections, shots with their own way of flying | |
 | `quasar-nav` | `Agent`, `NavLink`, `AgentState` | Navigation meshes, flow fields | |
 | `quasar-decide` | `BehaviourTree`, `BehaviourTreeState` | | |
 | `quasar-animation` | `Animation`, `AnimationState`, `AnimationLayers`, `AnimationEvents`, `Animator`, `AnimatorState`, `OnBone`, `MovesBone`, `RootMotion`, `RootMoved`, `Ragdoll`, `LimbOf`, `Limbs`, `Limp`, `PropertyClips` | State machines in every layer, clips for arbitrary values | |
@@ -75,7 +76,7 @@ These components belong to the engine layer itself and have no library under the
 
 These crates are called from code and have no component: `quasar-app`, `quasar-config`,
 `quasar-core`, `quasar-desktop`, `quasar-diagnostics`, `quasar-document`, `quasar-frame`,
-`quasar-http`, `quasar-icons`, `quasar-input`, `quasar-jobs`, `quasar-lsp`, `quasar-math`,
+`quasar-http`, `quasar-icons`, `quasar-input`, `quasar-jobs`, `quasar-lsp`,
 `quasar-memory`, `quasar-pictures`, `quasar-process`, `quasar-profile`, `quasar-sim`,
 `quasar-spatial`, `quasar-syntax`, `quasar-terminal`, `quasar-text`, `quasar-text-view`,
 `quasar-tls`, `quasar-window` and `vulkanic-gal`.

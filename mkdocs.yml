@@ -83,6 +83,7 @@ nav:
   - Gameplay:
       - Physics: physics.md
       - Vehicles: vehicles.md
+      - Aiming: aiming.md
       - Pathfinding: nav.md
       - Animation: animation.md
       - Spatial queries: spatial.md

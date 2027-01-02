@@ -4401,6 +4401,7 @@ name = "quasar-math"
 version = "0.2.204"
 dependencies = [
  "glam 0.33.12",
+ "serde",
  "serde_json",
 ]
 

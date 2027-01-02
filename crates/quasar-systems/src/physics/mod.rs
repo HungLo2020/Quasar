@@ -205,6 +205,7 @@ impl Plugin for PhysicsPlugin {
                 run.in_set(PhysicsSystems).before(propagate_transforms),
             );
         seats::add(app);
+        app.add_plugins(crate::aim::AimPlugin);
         #[cfg(feature = "physics-3d")]
         if self.dimensions == Dimensions::Three {
             cameras::add(app);
