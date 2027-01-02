@@ -27,7 +27,12 @@ impl fmt::Display for NavError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidDimensions => {
-                formatter.write_str("grid dimensions must be nonzero and fit in memory")
+                write!(
+                    formatter,
+                    "a grid has up to {} dimensions, none of them zero, and up to {} cells",
+                    crate::MAX_GRID_DIMENSIONS,
+                    crate::grid::MAX_CELLS
+                )
             }
             Self::CellCountMismatch => {
                 formatter.write_str("blocked flags do not match grid dimensions")

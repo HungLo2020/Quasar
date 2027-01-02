@@ -11,7 +11,7 @@
 //! cost, multiplied by √2 for diagonal moves, and blocked cells are never
 //! entered. The field owns no agents or steering policy.
 use crate::error::{NavError, NavResult};
-use crate::grid::{Grid, GridCell};
+use crate::grid::{Grid, GridCell, beside};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
 
@@ -62,20 +62,18 @@ pub struct DistanceField<const N: usize> {
     legal: Option<std::sync::Arc<LegalMasks>>,
 }
 
-/// Per cell, which of the (at most 32) moves are legal: `into` bit `m` is
-/// set when `cell + offset[m]` may step into `cell`; `out` bit `m` when
-/// `cell` may step to `cell + offset[m]`. Cached per grid version so
+/// Per cell, which of the (at most 32) moves are legal: bit `m` is set when
+/// one may step between `cell` and `cell + offset[m]`. Cached per grid version so
 /// repeated goal changes on unchanged terrain skip every bounds, blocking
 /// and corner test.
 #[derive(Debug)]
 struct LegalMasks {
     version: u64,
     len: usize,
-    into: Vec<u32>,
-    out: Vec<u32>,
+    open: Vec<u32>,
 }
 
-/// Grids up to this many cells cache legal-move masks (8 bytes per cell).
+/// Grids up to this many cells cache legal-move masks (4 bytes per cell).
 const LEGAL_MASK_CELLS: usize = 1 << 21;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,25 +119,17 @@ fn offsets<const N: usize>() -> Vec<([i32; N], usize)> {
 }
 
 /// One legal move direction with its precomputed linear index delta.
-#[derive(Clone, Copy)]
-struct Move<const N: usize> {
+struct Move {
     /// `index(cell + offset) - index(cell)`.
     linear: isize,
     /// 1 or √2.
     multiplier: f32,
-    /// Linear deltas from the move's source to the cells whose corner it
-    /// cuts (only when corner cutting is off).
-    corners: [isize; N],
-    corner_count: u8,
+    /// Linear deltas to the cells that it passes [`beside`] (only when corner
+    /// cutting is off).
+    corners: Box<[isize]>,
     /// Boundary bits a cell must not have for this move to stay in bounds
     /// (see [`side_masks`]).
     sides: u64,
-}
-
-impl<const N: usize> Move<N> {
-    fn corners(&self) -> &[isize] {
-        &self.corners[..self.corner_count as usize]
-    }
 }
 
 fn strides<const N: usize>(dimensions: [u32; N]) -> [isize; N] {
@@ -154,8 +144,7 @@ fn strides<const N: usize>(dimensions: [u32; N]) -> [isize; N] {
 
 /// Neighbour moves in `offsets` order, without directions that can never be
 /// legal on `grid` (diagonals when disabled, steps along a size-1 axis).
-fn moves<const N: usize>(grid: &Grid<N>) -> Vec<Move<N>> {
-    assert!(N <= 32, "distance fields support at most 32 dimensions");
+fn moves<const N: usize>(grid: &Grid<N>) -> Vec<Move> {
     let dimensions = grid.dimensions();
     let strides = strides(dimensions);
     offsets::<N>()
@@ -165,19 +154,15 @@ fn moves<const N: usize>(grid: &Grid<N>) -> Vec<Move<N>> {
                 && (0..N).all(|axis| offset[axis] == 0 || dimensions[axis] > 1)
         })
         .map(|(offset, nonzero)| {
-            let linear = (0..N)
+            let changed = (0..N).filter(|&axis| offset[axis] != 0);
+            let deltas: Vec<isize> = changed
                 .map(|axis| offset[axis] as isize * strides[axis])
-                .sum();
-            let mut corners = [0isize; N];
-            let mut corner_count = 0u8;
-            if nonzero > 1 && !grid.corner_cutting_enabled() {
-                for axis in 0..N {
-                    if offset[axis] != 0 {
-                        corners[corner_count as usize] = offset[axis] as isize * strides[axis];
-                        corner_count += 1;
-                    }
-                }
-            }
+                .collect();
+            let corners = if grid.corner_cutting_enabled() {
+                Box::default()
+            } else {
+                beside(&deltas).collect()
+            };
             let mut sides = 0u64;
             for (axis, value) in offset.iter().enumerate() {
                 match value {
@@ -187,7 +172,7 @@ fn moves<const N: usize>(grid: &Grid<N>) -> Vec<Move<N>> {
                 }
             }
             Move {
-                linear,
+                linear: deltas.iter().sum(),
                 sides,
                 multiplier: if nonzero > 1 {
                     std::f32::consts::SQRT_2
@@ -195,81 +180,61 @@ fn moves<const N: usize>(grid: &Grid<N>) -> Vec<Move<N>> {
                     1.0
                 },
                 corners,
-                corner_count,
             }
         })
         .collect()
 }
 
-/// The legal moves of a grid. `visit` gets a move's place among [`moves`],
-/// the cell at its other end and the move.
-trait Steps<const N: usize> {
-    /// The moves that enter `cell`, which is open.
-    fn to_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>));
-    /// The moves that leave `cell`, which is open.
-    fn out_of_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>));
+/// The legal moves of a grid. Each is legal in both directions.
+trait Steps {
+    /// The moves from and to `cell`, which is open. `visit` gets the cell at
+    /// the other end and the move.
+    fn each(&self, cell: usize, visit: impl FnMut(usize, &Move));
 }
 
 /// [`Steps`] that looks at the grid for every move.
 struct CheckedSteps<'a, const N: usize> {
     grid: &'a Grid<N>,
-    moves: Vec<Move<N>>,
+    moves: Vec<Move>,
     sides: std::sync::Arc<[u64]>,
 }
 
 impl<const N: usize> CheckedSteps<'_, N> {
-    /// `way` is -1 for moves into `cell` and 1 for those out of it: corners
-    /// are beside the cell that a move comes from.
+    /// Where `m` leads from `cell`, which is open.
     #[inline(always)]
-    fn each(&self, cell: usize, way: isize, mut visit: impl FnMut(usize, usize, &Move<N>)) {
-        for (i, m) in self.moves.iter().enumerate() {
-            let Some(other) = step(&self.sides, cell, m) else {
-                continue;
-            };
-            let from = if way < 0 { other } else { cell } as isize;
-            let blocked = |delta: &isize| self.grid.blocked_at((from + way * delta) as usize);
-            if !self.grid.blocked_at(other) && !m.corners().iter().any(blocked) {
-                visit(i, other, m);
+    fn take(&self, cell: usize, m: &Move) -> Option<usize> {
+        let other = step(&self.sides, cell, m)?;
+        let blocked = |delta: &isize| self.grid.blocked_at((cell as isize + delta) as usize);
+        (!self.grid.blocked_at(other) && !m.corners.iter().any(blocked)).then_some(other)
+    }
+}
+
+impl<const N: usize> Steps for CheckedSteps<'_, N> {
+    #[inline(always)]
+    fn each(&self, cell: usize, mut visit: impl FnMut(usize, &Move)) {
+        for m in &self.moves {
+            if let Some(other) = self.take(cell, m) {
+                visit(other, m);
             }
         }
     }
 }
 
-impl<const N: usize> Steps<N> for CheckedSteps<'_, N> {
-    fn to_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>)) {
-        self.each(cell, -1, visit);
-    }
-    fn out_of_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>)) {
-        self.each(cell, 1, visit);
-    }
-}
-
 /// [`Steps`] from masks made before.
-struct MaskedSteps<'a, const N: usize> {
-    moves: Vec<Move<N>>,
+struct MaskedSteps<'a> {
+    moves: Vec<Move>,
     masks: &'a LegalMasks,
 }
 
-impl<const N: usize> MaskedSteps<'_, N> {
+impl Steps for MaskedSteps<'_> {
     #[inline(always)]
-    fn each(&self, cell: usize, mut bits: u32, mut visit: impl FnMut(usize, usize, &Move<N>)) {
+    fn each(&self, cell: usize, mut visit: impl FnMut(usize, &Move)) {
+        let mut bits = self.masks.open[cell];
         while bits != 0 {
-            let i = bits.trailing_zeros() as usize;
+            let m = &self.moves[bits.trailing_zeros() as usize];
             bits &= bits - 1;
-            let m = &self.moves[i];
-            visit(i, (cell as isize + m.linear) as usize, m);
+            visit((cell as isize + m.linear) as usize, m);
         }
-    }
-}
-
-impl<const N: usize> Steps<N> for MaskedSteps<'_, N> {
-    #[inline(always)]
-    fn to_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>)) {
-        self.each(cell, self.masks.into[cell], visit);
-    }
-    #[inline(always)]
-    fn out_of_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>)) {
-        self.each(cell, self.masks.out[cell], visit);
     }
 }
 
@@ -571,7 +536,7 @@ impl<const N: usize> DistanceField<N> {
     fn propagate_buckets(
         &mut self,
         grid: &Grid<N>,
-        steps: &impl Steps<N>,
+        steps: &impl Steps,
         seeds: &[Open],
         width: f32,
         slots: usize,
@@ -603,7 +568,7 @@ impl<const N: usize> DistanceField<N> {
                     continue;
                 }
                 let enter = grid.cost_at(index);
-                steps.to_cell(index, |_, from, m| {
+                steps.each(index, |from, m| {
                     let candidate = cost + enter * m.multiplier;
                     if candidate > max_cost || candidate >= distances[from] {
                         return;
@@ -632,7 +597,7 @@ impl<const N: usize> DistanceField<N> {
     fn canonical_parents(
         &mut self,
         grid: &Grid<N>,
-        steps: &impl Steps<N>,
+        steps: &impl Steps,
         cells: impl Iterator<Item = usize>,
     ) {
         let goals: Vec<usize> = self
@@ -647,7 +612,7 @@ impl<const N: usize> DistanceField<N> {
                 continue;
             }
             let mut best = (f32::INFINITY, f32::INFINITY, NO_PARENT);
-            steps.out_of_cell(cell, |_, next, m| {
+            steps.each(cell, |next, m| {
                 let base = self.distances[next];
                 let candidate = base + grid.cost_at(next) * m.multiplier;
                 if candidate < best.0
@@ -698,30 +663,18 @@ impl<const N: usize> DistanceField<N> {
         if moves.len() > 32 {
             return None;
         }
-        let mut out = vec![0u32; len];
-        for (cell, slot) in out.iter_mut().enumerate() {
+        let mut open = vec![0u32; len];
+        for (cell, slot) in open.iter_mut().enumerate() {
             if !grid.blocked_at(cell) {
-                steps.out_of_cell(cell, |bit, _, _| *slot |= 1 << bit);
-            }
-        }
-        // Moves are symmetric, so move `m` into a cell is the opposite move
-        // (`count - 1 - m`) out of its neighbour.
-        let count = moves.len();
-        let mut into = vec![0u32; len];
-        for (cell, &mask) in out.iter().enumerate() {
-            let mut bits = mask;
-            while bits != 0 {
-                let bit = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                let next = (cell as isize + moves[bit].linear) as usize;
-                into[next] |= 1 << (count - 1 - bit);
+                for (bit, m) in moves.iter().enumerate() {
+                    *slot |= u32::from(steps.take(cell, m).is_some()) << bit;
+                }
             }
         }
         let legal = std::sync::Arc::new(LegalMasks {
             version: grid.version(),
             len,
-            into,
-            out,
+            open,
         });
         self.legal = Some(legal.clone());
         Some(legal)
@@ -767,9 +720,6 @@ impl<const N: usize> DistanceField<N> {
             // whichever neighbour the move starts from.
             let enter = grid.cost_at(index);
             for m in &moves {
-                // `from = index + offset` steps back by `-offset` into
-                // `index`; test the move from `from` because corner rules
-                // are not symmetric in 3D.
                 let Some(from) = step(&sides, index, m) else {
                     continue;
                 };
@@ -780,9 +730,9 @@ impl<const N: usize> DistanceField<N> {
                 if candidate > max_cost || candidate >= self.distances[from] {
                     continue;
                 }
-                if m.corners()
+                if m.corners
                     .iter()
-                    .any(|delta| grid.blocked_at((from as isize - delta) as usize))
+                    .any(|delta| grid.blocked_at((index as isize + delta) as usize))
                 {
                     continue;
                 }
@@ -919,7 +869,7 @@ fn side_masks<const N: usize>(dimensions: [u32; N], out: &mut Vec<u64>) {
 
 /// `index + move.offset` when it stays inside the grid.
 #[inline(always)]
-fn step<const N: usize>(sides: &[u64], index: usize, m: &Move<N>) -> Option<usize> {
+fn step(sides: &[u64], index: usize, m: &Move) -> Option<usize> {
     if sides[index] & m.sides != 0 {
         None
     } else {

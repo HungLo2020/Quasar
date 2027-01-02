@@ -56,7 +56,7 @@ pub use graph::{
     Graph, Neighbor, Path, SearchOptions, SearchOutcome, Toward, astar, astar_toward, dijkstra,
     smooth_path,
 };
-pub use grid::{Grid, GridCell};
+pub use grid::{Grid, GridCell, MAX_GRID_DIMENSIONS};
 #[cfg(feature = "jobs")]
 pub use jobs::spawn_grid_path;
 pub use steer::{Steer, Steering};

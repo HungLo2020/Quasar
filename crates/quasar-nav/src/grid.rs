@@ -9,6 +9,24 @@ fn next_version() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// The most dimensions a [`Grid`] can have. A cell of a grid with six has 728
+/// neighbours, and each further one makes that three times as many.
+pub const MAX_GRID_DIMENSIONS: usize = 6;
+
+pub(crate) const MAX_CELLS: usize = 16_777_216;
+
+/// What a step that changes several coordinates at once passes beside: the
+/// cells where only some of them have changed. `deltas` are what each change
+/// adds to a cell's index, and so are the results.
+///
+/// They are the same cells for the step back.
+pub(crate) fn beside(deltas: &[isize]) -> impl Iterator<Item = isize> {
+    (1..(1usize << deltas.len()) - 1).map(move |some| {
+        let changed = |(axis, delta): (usize, &isize)| delta * (some >> axis & 1) as isize;
+        deltas.iter().enumerate().map(changed).sum()
+    })
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct GridCell<const N: usize> {
     pub coords: [i32; N],
@@ -40,6 +58,9 @@ impl<const N: usize> std::fmt::Display for GridCell<N> {
 
 /// Caller-owned N-dimensional grid graph with per-cell costs and invalidation.
 /// [`version`](Self::version) changes whenever blocking or costs do.
+///
+/// It can have up to [`MAX_GRID_DIMENSIONS`] dimensions and 16,777,216 cells;
+/// more is [`NavError::InvalidDimensions`].
 #[derive(Clone, Debug)]
 pub struct Grid<const N: usize> {
     dimensions: [u32; N],
@@ -109,6 +130,10 @@ impl<const N: usize> Grid<N> {
         self.version = next_version();
     }
 
+    /// Whether a diagonal step may pass beside blocked cells. Off by default:
+    /// all cells between the two must be open, two for a step along two axes
+    /// and six for one along three. So a step that is allowed is also allowed
+    /// back.
     pub fn set_corner_cutting(&mut self, corner_cutting: bool) {
         self.corner_cutting = corner_cutting;
         self.version = next_version();
@@ -210,17 +235,19 @@ impl<const N: usize> Grid<N> {
             let mut digits = linear;
             let mut offset = [0i32; N];
             let mut nonzero = 0usize;
+            let mut deltas = [0isize; N];
             let mut target_index = center as isize;
             for (axis, value) in offset.iter_mut().enumerate() {
                 let digit = digits % 3;
                 digits /= 3;
                 if digit != 1 {
                     *value = digit as i32 - 1;
-                    nonzero += 1;
                     if !inside(axis, *value) {
                         continue 'offsets;
                     }
-                    target_index += *value as isize * strides[axis];
+                    deltas[nonzero] = *value as isize * strides[axis];
+                    target_index += deltas[nonzero];
+                    nonzero += 1;
                 }
             }
             if nonzero == 0 || (nonzero > 1 && !self.diagonal) {
@@ -230,15 +257,8 @@ impl<const N: usize> Grid<N> {
             if self.blocked[index] {
                 continue;
             }
-            if nonzero > 1 && !self.corner_cutting {
-                for axis in 0..N {
-                    if offset[axis] != 0
-                        && self.blocked
-                            [(center as isize + offset[axis] as isize * strides[axis]) as usize]
-                    {
-                        continue 'offsets;
-                    }
-                }
+            if nonzero > 1 && !self.may_pass(center as isize, &deltas[..nonzero]) {
+                continue;
             }
             let mut target = cell.coords;
             for axis in 0..N {
@@ -254,6 +274,11 @@ impl<const N: usize> Grid<N> {
                 self.costs[index] * step,
             ));
         }
+    }
+
+    /// Whether the corner rule allows a step from the cell at `index`.
+    fn may_pass(&self, index: isize, deltas: &[isize]) -> bool {
+        self.corner_cutting || beside(deltas).all(|delta| !self.blocked[(index + delta) as usize])
     }
 
     pub fn find_path(
@@ -376,16 +401,18 @@ impl<const N: usize> Grid<N> {
             cost += here * (part - before) * length;
             before = part;
             let from = index;
-            let mut corner_free = true;
+            let mut deltas = [0isize; N];
+            let mut count = 0;
             for axis in 0..N {
                 let same = (2 * crossed[axis] + 1) * of == at * lengths[axis];
                 if crossed[axis] < lengths[axis] && same {
                     crossed[axis] += 1;
                     index += strides[axis];
-                    corner_free &= !self.blocked[(from + strides[axis]) as usize];
+                    deltas[count] = strides[axis];
+                    count += 1;
                 }
             }
-            if self.blocked[index as usize] || !(corner_free || self.corner_cutting) {
+            if self.blocked[index as usize] || !self.may_pass(from, &deltas[..count]) {
                 return None;
             }
         }
@@ -409,6 +436,9 @@ impl<const N: usize> Graph for Grid<N> {
 }
 
 fn cell_count<const N: usize>(dimensions: [u32; N]) -> NavResult<usize> {
+    if N > MAX_GRID_DIMENSIONS {
+        return Err(NavError::InvalidDimensions);
+    }
     let mut count = 1usize;
     for dimension in dimensions {
         if dimension == 0 {
@@ -418,7 +448,7 @@ fn cell_count<const N: usize>(dimensions: [u32; N]) -> NavResult<usize> {
             .checked_mul(dimension as usize)
             .ok_or(NavError::InvalidDimensions)?;
     }
-    if count == 0 || count > 16_777_216 {
+    if count == 0 || count > MAX_CELLS {
         return Err(NavError::InvalidDimensions);
     }
     Ok(count)

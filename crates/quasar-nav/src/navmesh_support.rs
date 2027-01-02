@@ -220,33 +220,24 @@ impl NavMesh {
 
     /// The place on the mesh nearest to `point`, if there is one within
     /// `reach`. For whoever may stand a little off the mesh.
+    ///
+    /// On a slope that is not the place straight below, which
+    /// [`locate`](Self::locate) goes by. Of several that are equally near it
+    /// is the one on the first triangle.
     pub fn nearest(&self, point: [f32; 3], reach: f32) -> Option<[f32; 3]> {
         if !point.iter().chain([&reach]).all(|value| value.is_finite()) {
             return None;
         }
         let at = |by: f32| [point[0] + by, point[2] + by];
-        let mut best: Option<(f32, [f32; 3])> = None;
+        let mut best: Option<(f32, u32, [f32; 3])> = None;
         for index in self.squares.near(at(-reach), at(reach)) {
-            let corners = self.corners(index);
-            let [a, b, c] = corners;
-            let mut look = |place: [f32; 3]| {
-                let far = distance(place, point);
-                if far <= reach && best.is_none_or(|(current, _)| far < current) {
-                    best = Some((far, place));
-                }
-            };
-            if let Some(height) = height_at(a, b, c, point) {
-                look([point[0], height, point[2]]);
-                continue;
-            }
-            for (p, q) in [(a, b), (b, c), (c, a)] {
-                let (x, z) = (q[0] - p[0], q[2] - p[2]);
-                let along = (point[0] - p[0]) * x + (point[2] - p[2]) * z;
-                let part = (along / (x * x + z * z)).clamp(0.0, 1.0);
-                look(std::array::from_fn(|i| p[i] + (q[i] - p[i]) * part));
+            let place = nearest_on(self.corners(index), point);
+            let far = distance(place, point);
+            if far <= reach && best.is_none_or(|(f, i, _)| (far, index) < (f, i)) {
+                best = Some((far, index, place));
             }
         }
-        best.map(|(_, place)| place)
+        best.map(|(.., place)| place)
     }
 
     fn corners(&self, triangle: u32) -> [[f32; 3]; 3] {
@@ -410,6 +401,37 @@ fn push_point(path: &mut Vec<[f32; 3]>, point: [f32; 3]) {
     }
 }
 
+/// The place on a triangle that is nearest to `point`.
+fn nearest_on(corners: [[f32; 3]; 3], point: [f32; 3]) -> [f32; 3] {
+    type V = [f64; 3];
+    let sub = |a: V, b: V| -> V { std::array::from_fn(|i| a[i] - b[i]) };
+    let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: V, b: V| -> V {
+        std::array::from_fn(|i| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            a[j] * b[k] - a[k] * b[j]
+        })
+    };
+    let point = point.map(f64::from);
+    let [a, b, c] = corners.map(|corner| corner.map(f64::from));
+    let edges = [(a, b), (b, c), (c, a)];
+    let normal = cross(sub(b, a), sub(c, a));
+    let inside = |(p, q)| dot(cross(normal, sub(q, p)), sub(point, p)) >= 0.0;
+    if edges.into_iter().all(inside) {
+        let off = dot(normal, sub(point, a)) / dot(normal, normal);
+        return std::array::from_fn(|i| (point[i] - normal[i] * off) as f32);
+    }
+    let [first, rest @ ..] = edges.map(|(p, q)| {
+        let way = sub(q, p);
+        let part = (dot(sub(point, p), way) / dot(way, way)).clamp(0.0, 1.0);
+        let place: V = std::array::from_fn(|i| p[i] + way[i] * part);
+        let off = sub(place, point);
+        (dot(off, off), place)
+    });
+    let nearer = |a: (f64, V), b: (f64, V)| if b.0 < a.0 { b } else { a };
+    rest.into_iter().fold(first, nearer).1.map(|v| v as f32)
+}
+
 /// Height of the triangle's plane at `point`'s XZ, when `point` lies inside
 /// the triangle in XZ (edges included).
 fn height_at(a: [f32; 3], b: [f32; 3], c: [f32; 3], point: [f32; 3]) -> Option<f32> {
@@ -507,6 +529,83 @@ mod tests {
         let path = mesh.find_path(from, to, SearchOptions::default()).unwrap();
         let heights: Vec<f32> = path.iter().map(|p| p[1]).collect();
         assert_eq!(heights, [1.0, 2.0, 4.0, 5.0], "{path:?}");
+    }
+
+    #[test]
+    fn the_nearest_place_on_a_slope_is_not_straight_below() {
+        let slope = vec![
+            [-10.0, -10.0, -10.0],
+            [10.0, 10.0, -10.0],
+            [10.0, 10.0, 10.0],
+        ];
+        for triangle in [[0, 1, 2], [2, 1, 0]] {
+            let mesh = NavMesh::new(slope.clone(), vec![triangle]).unwrap();
+            // Inside, past the upper edge, and past a corner.
+            for (point, place) in [
+                ([0.0, 2.0, -2.0], [1.0, 1.0, -2.0]),
+                ([11.0, 11.0, 0.0], [10.0, 10.0, 0.0]),
+                ([12.0, 10.0, 12.0], [10.0, 10.0, 10.0]),
+            ] {
+                let far = distance(point, place);
+                let found = mesh.nearest(point, far + 0.01).unwrap();
+                assert!(distance(found, place) < 1e-5, "{found:?} {place:?}");
+                assert_eq!(mesh.nearest(point, far - 0.01), None);
+            }
+        }
+    }
+
+    #[test]
+    fn nearest_agrees_with_trying_many_places() {
+        let mut rng = quasar_core::Rng::seed_from_u64(3);
+        let mut value = |size: f32| (rng.next_f32() - 0.5) * size;
+        for _ in 0..200 {
+            let mut vertices = Vec::new();
+            let mut triangles = Vec::new();
+            while triangles.len() < 6 {
+                let corners: [[f32; 3]; 3] = std::array::from_fn(|_| [(); 3].map(|()| value(8.0)));
+                let [a, b, c] = corners;
+                if area2_xz(a, b, c).abs() > 1.0 {
+                    let first = vertices.len() as u32;
+                    vertices.extend(corners);
+                    triangles.push([first, first + 1, first + 2]);
+                }
+            }
+            let mesh = NavMesh::new(vertices, triangles).unwrap();
+            let point = [(); 3].map(|()| value(12.0));
+            let mut least = f32::INFINITY;
+            for index in 0..6 {
+                let [a, b, c] = mesh.corners(index);
+                for (i, j) in (0..=40).flat_map(|i| (0..=40 - i).map(move |j| (i, j))) {
+                    let (u, v) = (i as f32 / 40.0, j as f32 / 40.0);
+                    let place =
+                        std::array::from_fn(|k| a[k] + (b[k] - a[k]) * u + (c[k] - a[k]) * v);
+                    least = least.min(distance(place, point));
+                }
+            }
+            let found = distance(mesh.nearest(point, 100.0).unwrap(), point);
+            assert!(
+                found <= least + 1e-4 && found > least - 0.3,
+                "{found} {least}"
+            );
+            // Looking at fewer triangles misses none.
+            assert_eq!(mesh.nearest(point, found), mesh.nearest(point, 100.0));
+            assert_eq!(mesh.nearest(point, found * 0.999), None);
+        }
+    }
+
+    #[test]
+    fn equally_near_places_are_on_the_first_triangle() {
+        let floor = |y: f32| [[0.0, y, 0.0], [4.0, y, 0.0], [0.0, y, 4.0]];
+        let vertices = [floor(2.0), floor(0.0)].concat();
+        let mesh = NavMesh::new(vertices, vec![[0, 1, 2], [3, 4, 5]]).unwrap();
+        let found = |y, reach| mesh.nearest([1.0, y, 1.0], reach);
+        assert_eq!(found(1.0, 1.0), Some([1.0, 2.0, 1.0]));
+        assert_eq!(found(1.0, 50.0), Some([1.0, 2.0, 1.0]));
+        assert_eq!(found(0.9, 5.0), Some([1.0, 0.0, 1.0]));
+        assert_eq!(found(0.0, 0.0), Some([1.0, 0.0, 1.0]));
+        for reach in [-1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(found(0.0, reach), None);
+        }
     }
 
     #[test]

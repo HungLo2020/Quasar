@@ -330,20 +330,21 @@ if let Some(path) = grid.find_smoothed_path(from, to, SearchOptions::default()).
 
 `Grid<3>` does the same in three dimensions. By default diagonal steps are
 enabled and corner cutting is disabled; change those rules with
-`set_diagonal` and `set_corner_cutting`. `find_path` returns every cell, `find_smoothed_path` only
-the corners. Cells cost 1 unless set. The graph charges the destination
-cell's cost; a diagonal across any number of axes currently costs √2 times
+`set_diagonal` and `set_corner_cutting`. `find_path` returns every cell,
+`find_smoothed_path` only the corners. Cells cost 1 unless set. The graph charges the destination
+cell's cost; a diagonal across any number of axes costs √2 times
 that cost. Straight-line smoothing considers the distance and terrain cost
 along the line, but the returned cost remains that of the original route.
-In 3D, the current no-corner-cutting check covers the face neighbours of
-the starting cell, not every voxel touching a three-axis corner; do not
-treat a grid path as a swept-volume collision check.
+
+Without corner cutting, a diagonal step needs every cell between its two ends to
+be open: two for a step along two axes, six for one along three. So what is
+allowed one way is allowed back. A grid path is still a path for a point. It
+doesn't check whether something wide fits.
 
 `Grid::version` changes with every change to the grid, so agents can replan only
-when it differs from the last time. A grid can have up to 16,777,216 cells.
-High-rank grids are not practical: neighbour enumeration grows as 3 raised
-to the number of dimensions, even for axes of length one. Prefer 2D or
-3D grids for ordinary navigation.
+when it differs from the last time. A grid can have up to 16,777,216 cells
+and 6 dimensions (`MAX_GRID_DIMENSIONS`). With each one a cell has
+three times as many neighbours, so more than three get slow.
 
 `SearchOptions` limits the visited cells and the total cost, and takes a flag
 that cancels a search from another thread. `SearchOutcome` says whether the
