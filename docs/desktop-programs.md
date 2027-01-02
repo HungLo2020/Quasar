@@ -373,9 +373,16 @@ match file.finish_with(options) {
 }
 ```
 
-With `durable`, the name of the file is on the disk too before `finish_with` returns, so
-that a power cut can't take it away. Windows and some network drives can't promise that,
-and then you get `NotDurable`.
+For a name conflict, pass a single filename, not a path, to `set_name` before retrying.
+That keeps the temporary file and its destination in the same directory.
+
+With `durable`, `finish_with` syncs the file before publishing it and attempts to sync
+its parent directory and ancestors on the same filesystem. On an inaccessible ancestor,
+a permission-denied error can be ignored. Windows does not support these directory
+syncs through this API; a directory sync failure that is reported returns `NotDurable`
+after publication, not `NotPlaced`. Retry with `left.sync()` rather than rewriting the
+file. These are filesystem durability barriers, not a guarantee against every storage
+device or power failure.
 
 ## Running other programs
 

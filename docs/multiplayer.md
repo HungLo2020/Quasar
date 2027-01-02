@@ -229,7 +229,7 @@ A player who steps off a fast ship lands a little further along on the host, bec
 ship moved on before the host heard of the step. Their position is then corrected over about
 half a second.
 
-### Vehicles without delay
+### Vehicles with less delay { #vehicles-without-delay }
 
 The host simulates vehicles, so everyone else sees them slightly in the past. In the one
 you steer yourself, that feels like slow controls. Give your copy of it `LeastDelay` while
@@ -244,14 +244,16 @@ commands.entity(ship).insert(LeastDelay);
 commands.entity(docked).insert(LeastDelay);
 ```
 
-Everything below it in the hierarchy, such as wheels and turrets, comes along. Other
-things that touch it need the component too: trailers, docked ships and other players on
-board. Remove it when the player lets go. Both changes take about ten ticks and don't show.
+Everything below it in the hierarchy comes along. Independently replicated connected
+bodies, such as trailers and docked ships, need the component too: a physics tie does not
+automatically propagate the marker. Remove it when the player lets go. Both transitions
+blend over at least ten client ticks; larger clock differences can take longer.
 
-The time that the connection takes stays, and after a packet that is later than all
-others of the last second the vehicle may stop for a moment. For a small vehicle, you can
-set its `Owner` instead: then the player's computer moves it at once, and the host corrects
-it.
+This reduces interpolation delay, not network latency or input round-trip time. It is
+not client-side vehicle prediction. When packets are later than those observed over the
+recent 60 client ticks, a replica can briefly stop while waiting for news. For a small
+vehicle, you can set its `Owner` instead: then the player's computer moves it at once,
+and the host corrects it.
 
 ## Shots
 
