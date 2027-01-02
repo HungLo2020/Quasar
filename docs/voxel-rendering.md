@@ -441,6 +441,37 @@ It pays where the vertex program is large and there is much glass. On our softwa
 which half faced away took about 40% less time for a frame, and preparing the pass took as long as before.
 The orders that Quasar sorts itself don't have this.
 
+### Several cameras in one frame
+
+A screen that shows another place, a mirror or a split screen needs a second picture of the same
+world. One `VoxelRenderer` draws them all, each with its own camera and size, and in the same
+submission. So do the [3D renderers](render-3d-library.md) such as `RecordRenderer`, `PropRenderer`
+and `RenderState3D`. Each picture is the same as if its camera were the only one.
+
+Chunks, models and records are uploaded once. What a camera needs of its own is small: in our test a
+second camera that moves sends less than 2 KB a frame, and one that stands still no more than it
+would alone.
+
+Give each camera its own:
+
+- **Targets**, color and depth. The depth of one must not be cleared while another still needs it.
+- **Labels** of passes, such as `"mirror solid"`, so that each keeps its own list of draws.
+- **`DepthPyramid`**, if you [leave out what is hidden](#leave-out-what-is-hidden), and the camera
+  that its depth was drawn with.
+- **Camera for records**: put it in a `block` of the draw's
+  [`ProgramBindings`](render-3d-library.md#your-own-shaders). Each draw keeps its own bytes. The
+  uniform of a `RecordBatch` has one value for the whole submission.
+
+The quads of see-through blocks are in one order for each chunk, and two cameras usually need
+different ones. Each pass sorts them for its camera and sends what changed, so the pictures are right,
+but two cameras that see much water sort it again in every frame. Turn `sort_translucent` off for the
+smaller picture, in `VoxelPassOptions` or the `VoxelGeometryPass`. It then takes the order of the
+camera before it, which can show some see-through quads in front of nearer ones. An order of your
+own, from `set_translucent_order`, stays for all cameras until you set another one.
+
+`set_visible_chunks` holds for every later `prepare`. Call it for each camera before you prepare its
+picture. A `VoxelGeometryPass` takes the chunks in its own `order` or `sequence` instead.
+
 ### Distant terrain
 
 `FarTerrain` draws the ground beyond the loaded chunks as coarse tiles that double in size

@@ -226,6 +226,12 @@ pub struct VoxelPassOptions {
     ///
     /// [`VoxelRenderer::translucent_chunks`]: crate::VoxelRenderer::translucent_chunks
     pub translucent_order: Option<Vec<ChunkKey>>,
+    /// Sort the translucent quads of each chunk for this camera (default
+    /// `true`) and send the new orders. Turn it off for a second, small picture:
+    /// it then takes the orders of the camera before it. Otherwise two cameras
+    /// of one frame sort and send the quads that they see from other sides again
+    /// and again.
+    pub sort_translucent: bool,
     pub overlays: Vec<OverlayBox>,
     /// A normal G-buffer ([`GBUFFER_FORMAT`], frame-sized) written beside
     /// colour by opaque and cutout geometry: the world-space normal in
@@ -305,6 +311,7 @@ impl Default for VoxelPassOptions {
             cutout: true,
             translucent: true,
             translucent_order: None,
+            sort_translucent: true,
             overlays: Vec::new(),
             gbuffer: None,
             programs: None,

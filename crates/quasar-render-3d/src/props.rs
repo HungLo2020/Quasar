@@ -177,6 +177,9 @@ struct Placed {
     cell: u32,
 }
 
+/// Cameras that take turns, each with its own size of picture.
+const MOST_DEPTHS: usize = 4;
+
 /// Draws a [`PropSet`]'s instances.
 pub struct PropRenderer {
     gpu_cull: bool,
@@ -203,7 +206,8 @@ pub struct PropRenderer {
     draw_layout: BindGroupLayout,
     draw_module: ShaderModule,
     pipelines: Vec<(TextureFormat, RenderPipeline)>,
-    depth: Option<(u32, u32, TextureView)>,
+    /// Of the last sizes of targets without their own, the latest at the end.
+    depths: Vec<(u32, u32, TextureView)>,
     cpu_slots: Vec<Vec<u32>>,
     belt: util::StagingBelt,
 }
@@ -406,7 +410,7 @@ impl PropRenderer {
             draw_layout,
             draw_module,
             pipelines: Vec::new(),
-            depth: None,
+            depths: Vec::new(),
             cpu_slots: Vec::new(),
             belt: util::StagingBelt::new(gpu.device.clone(), 16 * 1024),
         })
@@ -577,10 +581,11 @@ impl PropRenderer {
     }
 
     fn depth_view(&mut self, gpu: &Gpu, width: u32, height: u32) -> GraphicsResult<TextureView> {
-        if let Some((w, h, view)) = &self.depth
-            && (*w, *h) == (width, height)
-        {
-            return Ok(view.clone());
+        let fits = |(w, h, _): &(u32, u32, TextureView)| (*w, *h) == (width, height);
+        if let Some(at) = self.depths.iter().position(fits) {
+            let depth = self.depths.remove(at);
+            self.depths.push(depth);
+            return Ok(self.depths[self.depths.len() - 1].2.clone());
         }
         let texture = quasar_frame::texture_2d(
             &gpu.device,
@@ -591,7 +596,10 @@ impl PropRenderer {
             TextureUsages::RENDER_ATTACHMENT,
         )?;
         let view = texture.create_view(&Default::default());
-        self.depth = Some((width, height, view.clone()));
+        if self.depths.len() == MOST_DEPTHS {
+            self.depths.remove(0);
+        }
+        self.depths.push((width, height, view.clone()));
         Ok(view)
     }
 

@@ -223,6 +223,12 @@ pub struct VoxelGeometryPass {
     /// from the camera that the chunks' orders were made for, and not for shadow
     /// maps.
     pub translucent_facing: bool,
+    /// In a pass without an [`order`](Self::order) or [`sequence`](Self::sequence),
+    /// sort the translucent quads of each chunk for this camera (default `true`):
+    /// see [`VoxelPassOptions::sort_translucent`].
+    ///
+    /// [`VoxelPassOptions::sort_translucent`]: crate::VoxelPassOptions::sort_translucent
+    pub sort_translucent: bool,
     /// Leave out the [clusters](crate::EncodedLayer::clusters) of each chunk that
     /// are outside this pass's view, and with [`face_groups`](Self::face_groups)
     /// those that face away from its camera, in layers whose program culls back
@@ -274,6 +280,7 @@ impl VoxelGeometryPass {
             face_order: VoxelFace::ALL,
             face_groups: true,
             translucent_facing: false,
+            sort_translucent: true,
             cull: None,
             occluders: None,
             quad_indices: QuadIndices::default(),
@@ -671,7 +678,8 @@ impl VoxelRenderer {
         let depth_only = formats.colors.is_empty();
         let programs = Programs::new(pass, depth_only, self.gpu_cull);
         let ordered = pass.order.is_some() || pass.sequence.is_some();
-        if !ordered && programs.all.iter().any(|p| p.layer == Layer::Translucent) {
+        let sorts = pass.sort_translucent && !ordered;
+        if sorts && programs.all.iter().any(|p| p.layer == Layer::Translucent) {
             stats.resorted_chunks = self.resort(origin, None);
         }
         // Everything that the pass uploads, in one staging buffer.

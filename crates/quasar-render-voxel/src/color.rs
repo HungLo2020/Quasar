@@ -75,7 +75,7 @@ impl VoxelRenderer {
         }
         let sight = Sight::new(camera, options.face_groups);
         let mut stats = VoxelStats {
-            resorted_chunks: if options.translucent {
+            resorted_chunks: if options.translucent && options.sort_translucent {
                 self.resort(camera.position, options.translucent_order.as_deref())
             } else {
                 0

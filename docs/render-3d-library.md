@@ -576,6 +576,10 @@ in a `PropSet` on the GPU, culls them there and picks from up to four
 levels of detail. `PropShading::output_color_space` works as described under
 [Color spaces](#color-spaces).
 
+Every renderer here can draw for several cameras in one frame, into pictures of different sizes: call
+it once for each. [Several cameras in one frame](voxel-rendering.md#several-cameras-in-one-frame)
+says what each camera needs of its own.
+
 Terrain, foliage, sky, rain and water have renderers here as well; see
 [Outdoor worlds](outdoor-worlds.md).
 
