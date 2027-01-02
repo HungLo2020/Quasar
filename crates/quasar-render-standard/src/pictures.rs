@@ -1,4 +1,5 @@
 //! Pictures of the asset files, on their way to the GPU.
+use super::cameras;
 use quasar_assets::model::{ModelImage, ModelPixels};
 use quasar_assets::{AssetCache, AssetFiles, ReadAhead};
 use quasar_frame::{Gpu, GraphicsResult};
@@ -53,8 +54,9 @@ pub(super) fn read_picture(files: &AssetFiles, path: &str) -> Result<Picture, St
 }
 
 /// A texture on the GPU.
+#[derive(Clone)]
 pub(super) struct Image {
-    _texture: vulkanic_gal::Texture,
+    pub texture: vulkanic_gal::Texture,
     pub view: vulkanic_gal::TextureView,
     pub size: (u32, u32),
 }
@@ -63,10 +65,18 @@ impl Image {
     pub fn new(gpu: &Gpu, label: &str, size: (u32, u32), rgba: &[u8]) -> GraphicsResult<Self> {
         let (texture, view) = quasar_frame::rgba8_texture(gpu, label, size.0, size.1, rgba)?;
         Ok(Self {
-            _texture: texture,
+            texture,
             view,
             size,
         })
+    }
+
+    pub fn of(texture: vulkanic_gal::Texture) -> Self {
+        Self {
+            view: texture.create_view(&Default::default()),
+            size: (texture.width(), texture.height()),
+            texture,
+        }
     }
 }
 
@@ -161,6 +171,8 @@ pub(super) struct Pictures {
     files: AssetFiles,
     /// The sharp ones and the smoothed ones.
     pictures: [AssetCache<Image>; 2],
+    /// Those that cameras draw.
+    pub cameras: cameras::Shown,
     pub problems: Problems,
 }
 
@@ -169,6 +181,7 @@ impl Pictures {
         Self {
             files,
             pictures: [AssetCache::lasting(), AssetCache::lasting()],
+            cameras: Default::default(),
             problems: Problems::default(),
         }
     }
@@ -176,6 +189,13 @@ impl Pictures {
     /// Reads a picture unless it was, and returns whether it is new. One that
     /// failed is tried again once its file changes.
     pub fn need(&mut self, gpu: &Gpu, path: &str, smooth: bool) -> bool {
+        if let Some(name) = cameras::name_of(path) {
+            if !self.cameras.contains_key(name) {
+                self.problems.keep(&cameras::missing(path));
+            }
+            // Its samplers may have to be set again.
+            return true;
+        }
         let pictures = &mut self.pictures[usize::from(smooth)];
         let found = pictures.get(&self.files, path, |files, path| {
             let (w, h, rgba) = read_picture(files, path)?;
@@ -188,6 +208,9 @@ impl Pictures {
     }
 
     pub fn get(&self, path: &str, smooth: bool) -> Option<&Image> {
+        if let Some(name) = cameras::name_of(path) {
+            return self.cameras.get(name);
+        }
         self.pictures[usize::from(smooth)].peek(path)
     }
 

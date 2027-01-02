@@ -390,7 +390,7 @@ impl StandardPart for TileMaps {
     }
 
     fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
-        if step == Step::Prepare {
+        if step == Step::View {
             let empty = TileMapFrame::default();
             self.arrange(ctx.snapshot.get().unwrap_or(&empty), ctx)?;
         }

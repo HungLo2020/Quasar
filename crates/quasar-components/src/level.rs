@@ -43,6 +43,7 @@
 //! [`ViewedLevel`] says which one is on the screen: that of the camera. A
 //! level with [`Level::rests`] stands still while nobody is in it.
 
+use crate::camera_picture::CameraPicture;
 use crate::motion::Motion;
 use crate::position::{Origins, Synced, WorldPosition, catch_up};
 use crate::render::Camera;
@@ -433,7 +434,7 @@ fn on_no_level(t: On<Remove<Level>>, mut sorting: Sorting, origins: Option<ResMu
 }
 
 type Awake = Or<(
-    With<Camera>,
+    (With<Camera>, Without<CameraPicture>),
     With<VoxelViewer>,
     With<TileViewer>,
     With<KeepsAwake>,

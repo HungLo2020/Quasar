@@ -57,7 +57,7 @@ has to move into the library, not a pattern to follow.
 | `quasar-decide` | `BehaviourTree`, `BehaviourTreeState` | | |
 | `quasar-animation` | `Animation`, `AnimationState`, `AnimationLayers`, `AnimationEvents`, `Animator`, `AnimatorState`, `OnBone`, `MovesBone`, `RootMotion`, `RootMoved`, `Ragdoll`, `LimbOf`, `Limbs`, `Limp`, `PropertyClips` | State machines in every layer, clips for arbitrary values | |
 | `quasar-audio` | `Sound`, `SoundState`, `SoundListener` | Limiter, HRTF, random variation | |
-| `quasar-render-3d` | `Mesh`, `Material`, `Light`, `Lighting3d`, `BouncedLight`, `ReflectionProbe`, `Look`, `ShaderPack`, `Sprite`, `Text`, `Camera` | Decals, volumetric fog, instanced props | |
+| `quasar-render-3d` | `Mesh`, `Material`, `Light`, `Lighting3d`, `BouncedLight`, `ReflectionProbe`, `Look`, `ShaderPack`, `Sprite`, `Text`, `Camera`, `CameraPicture` | Decals, volumetric fog, instanced props | |
 | `quasar-render-2d` | `Lighting2d`, `Light2d`, `BlocksLight` | Canvas, palettes, masks | |
 | `quasar-terrain` | `Terrain`, `Foliage`, `LoosePlant` | | |
 | `quasar-tilemap` | `TileMap`, `TileWorld`, `TileViewer` | | |

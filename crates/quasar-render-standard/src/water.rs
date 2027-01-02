@@ -209,7 +209,7 @@ impl StandardPart for WaterPart {
         let Some(frame) = ctx.snapshot.get::<WaterFrame>() else {
             return Ok(());
         };
-        let high = frame.quality == WaterQuality::High;
+        let high = frame.quality == WaterQuality::High && !ctx.is_picture();
         let fog = ctx.fog();
         let sky = match sky_of(ctx.snapshot) {
             Some(sky) => SkyScene::new(sky, fog.as_ref(), ctx.realistic().is_some()),

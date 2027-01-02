@@ -2158,6 +2158,17 @@ fn colours_and_files_are_chosen_and_reset() {
     assert!(!p.bench.add_open());
     p.click("reset:one:Mesh.texture");
     assert_eq!(get(&p, "one:Mesh.texture"), Some(json!("")));
+
+    // What a camera draws is offered like a picture.
+    let camera = json!({"id": "eye", "components": {"Transform": {}, "Camera": {}, "CameraPicture": {"name": "gate"}}});
+    p.editor
+        .perform(ActionRequest::new("node.create", camera))
+        .unwrap();
+    p.frame(UiInput::default());
+    p.select_row("one");
+    p.click("file:one:Mesh.texture");
+    p.type_into("input:add", "gate");
+    assert_eq!(get(&p, "one:Mesh.texture"), Some(json!("camera:gate")));
 }
 
 #[test]

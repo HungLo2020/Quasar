@@ -122,6 +122,16 @@ pub(super) struct Placed {
     pub before: Option<Before>,
 }
 
+/// Something see-through.
+struct Veil {
+    layer: i32,
+    /// What its distance is measured to.
+    middle: Vec3,
+    thing: Placed,
+    /// The sides of it that are drawn, if not only those in front.
+    sides: MeshFacePolicy,
+}
+
 /// Where something was in the last frame, and in which pose.
 pub(super) struct Before {
     model: Mat4,
@@ -157,7 +167,7 @@ pub(super) struct Objects {
     /// What was solid in the last frame, by entity and part, if frames are
     /// added up.
     pub(super) last: HashMap<(Entity, usize), (GpuMesh, Mat4)>,
-    see_through: Vec<(SeeThrough, Placed)>,
+    see_through: Vec<Veil>,
     /// What rests, on the graphics card.
     pub(super) still: Still,
     glass: Glass,
@@ -934,6 +944,8 @@ impl Objects {
         self.own_problems.sweep();
         self.pictures.problems.sweep();
         self.materials.start();
+        self.materials.cameras = ctx.camera_pictures().shown();
+        self.pictures.cameras = self.materials.cameras.clone();
         self.surface.set_time(frame.time);
         let bounces = ctx.bounces();
         let adds_up = ctx.adds_up();
@@ -1123,18 +1135,16 @@ impl Objects {
                 }
             }
         }
-        for (layer, mut p) in placed {
+        for (layer, p) in placed {
             if p.material.lit.base.transparent {
-                // Its far side would shine through the near one.
-                if p.closed && !p.encloses(ctx.view.eye) {
-                    p.mesh.set_face_policy(MeshFacePolicy::SingleSided);
-                }
                 let (min, max) = p.mesh.local_bounds();
                 let middle = (Vec3::from(min) + Vec3::from(max)) / 2.0;
-                let distance = ctx.view.distance(p.model.transform_point3(middle));
-                let at = SeeThrough { layer, distance };
-                self.glass.expect(&p, &ctx.view.view_projection);
-                self.see_through.push((at, p));
+                self.see_through.push(Veil {
+                    layer,
+                    middle: p.model.transform_point3(middle),
+                    sides: p.mesh.face_policy(),
+                    thing: p,
+                });
             } else {
                 self.solid.push(p);
             }
@@ -1142,10 +1152,6 @@ impl Objects {
 
         // Text: cards that let what is behind them through.
         let card = |world: Mat4, local: Mat4, tint, image: &_, layer| {
-            let at = SeeThrough {
-                layer,
-                distance: ctx.view.distance(world.w_axis.truncate()),
-            };
             let placed = Placed {
                 before: None,
                 mesh: self.card.clone(),
@@ -1160,7 +1166,12 @@ impl Objects {
                 pose: 0,
                 closed: false,
             };
-            (at, placed)
+            Veil {
+                layer,
+                middle: world.w_axis.truncate(),
+                sides: placed.mesh.face_policy(),
+                thing: placed,
+            }
         };
         for t in &frame.texts {
             let Some(Ok(Some(image))) = self.texts.get(&t.text.text) else {
@@ -1178,6 +1189,25 @@ impl Objects {
             self.surface.set_behind(None);
         }
         Ok(())
+    }
+
+    /// Gets what is see-through ready for a camera.
+    fn look(&mut self, ctx: &StepContext<'_>) {
+        for Veil { thing, sides, .. } in &mut self.see_through {
+            // The far side would shine through the near one.
+            let outside = thing.closed && !thing.encloses(ctx.view.eye);
+            let sides = match outside {
+                true => MeshFacePolicy::SingleSided,
+                false => *sides,
+            };
+            thing.mesh.set_face_policy(sides);
+        }
+        if !ctx.is_picture() {
+            self.glass.look();
+            for veil in &self.see_through {
+                self.glass.expect(&veil.thing, &ctx.view.view_projection);
+            }
+        }
     }
 }
 
@@ -1269,6 +1299,10 @@ impl StandardPart for Objects {
                 }
                 Ok(())
             }
+            Step::View => {
+                self.look(ctx);
+                Ok(())
+            }
             Step::Shadows => self.still.shadows(ctx),
             Step::Solid | Step::Reflections => {
                 // What a probe stands in would hide the room from it.
@@ -1325,8 +1359,12 @@ impl StandardPart for Objects {
         moved.collect()
     }
 
-    fn see_through(&self, _view: &super::SceneView) -> Vec<SeeThrough> {
-        self.see_through.iter().map(|(at, _)| *at).collect()
+    fn see_through(&self, view: &super::SceneView) -> Vec<SeeThrough> {
+        let at = |veil: &Veil| SeeThrough {
+            layer: veil.layer,
+            distance: view.distance(veil.middle),
+        };
+        self.see_through.iter().map(at).collect()
     }
 
     fn draw_see_through(
@@ -1334,7 +1372,13 @@ impl StandardPart for Objects {
         items: &[usize],
         ctx: &mut StepContext<'_>,
     ) -> GraphicsResult<()> {
-        let things: Vec<&Placed> = items.iter().map(|i| &self.see_through[*i].1).collect();
+        let things: Vec<&Placed> = items.iter().map(|i| &self.see_through[*i].thing).collect();
+        if ctx.is_picture() {
+            // The copies of what is behind glass are the frame's.
+            self.surface.set_behind(None);
+            let draws: Vec<_> = things.iter().map(|p| p.draw()).collect();
+            return draw(&mut self.surface, &draws, ctx);
+        }
         let parts = self.glass.split(&things, &ctx.view.view_projection);
         for (part, behind) in parts {
             if behind == Behind::Copy {

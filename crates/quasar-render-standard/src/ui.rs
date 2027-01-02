@@ -1,5 +1,6 @@
 //! Draws the UI components (`UiPanel`, `UiLabel` and the others) in front of
 //! everything else.
+use super::cameras::{self, CameraPictures};
 use super::pictures::{Problems, read_picture};
 use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::AssetRoot;
@@ -20,6 +21,7 @@ use quasar_systems::ui::{
 use quasar_text::{AtlasConfig, GlyphCache, SharedLayout, TextEngine};
 use quasar_ui::PaintMatrix;
 use std::collections::HashMap;
+use vulkanic_gal::TextureView;
 
 /// The order [`UiFeature`] has in the standard renderer's composer: in front
 /// of a game's own features, unless they are higher.
@@ -66,6 +68,9 @@ pub struct UiFeature {
     words: Option<Words>,
     atlas: GpuTextAtlas,
     images: AssetCache<(TextureId, f32, f32)>,
+    /// The pictures that cameras draw, and those that were shown.
+    cameras: CameraPictures,
+    shown_cameras: HashMap<String, (TextureView, (TextureId, f32, f32))>,
     /// The top left of a round corner, by radius and width of the line
     /// (0 is filled), in pixels.
     corners: HashMap<(u32, u32), TextureId>,
@@ -129,6 +134,8 @@ impl UiFeature {
             words: None,
             atlas: GpuTextAtlas::new(),
             images: AssetCache::lasting(),
+            cameras: CameraPictures::default(),
+            shown_cameras: HashMap::new(),
             corners: HashMap::new(),
             letters: None,
             shown: None,
@@ -136,7 +143,46 @@ impl UiFeature {
         })
     }
 
-    fn load_image(&mut self, path: &str) {
+    /// Images of the UI can show these.
+    pub fn with_camera_pictures(mut self, pictures: CameraPictures) -> Self {
+        self.cameras = pictures;
+        self
+    }
+
+    /// Takes in the picture that a camera draws.
+    fn load_camera(&mut self, gpu: &Gpu, path: &str, name: &str) -> GraphicsResult<()> {
+        let now = self.cameras.get(name);
+        if now.is_none() {
+            self.problems.keep(&cameras::missing(path));
+        }
+        let old = self.shown_cameras.get(path);
+        if old.map(|(view, _)| view) == now.as_ref() {
+            return Ok(());
+        }
+        self.shown = None;
+        if let Some((_, (old, ..))) = self.shown_cameras.remove(path) {
+            self.state.unregister_texture(&mut self.textures, old)?;
+        }
+        if let Some(view) = now {
+            let id = (self.state).register_texture(gpu, &mut self.textures, &view)?;
+            let size = (view.texture().width(), view.texture().height());
+            let image = (id, size.0 as f32, size.1 as f32);
+            self.shown_cameras.insert(path.to_owned(), (view, image));
+        }
+        Ok(())
+    }
+
+    fn image(&self, path: &str) -> Option<&(TextureId, f32, f32)> {
+        match cameras::name_of(path) {
+            Some(_) => self.shown_cameras.get(path).map(|(_, image)| image),
+            None => self.images.peek(path),
+        }
+    }
+
+    fn load_image(&mut self, gpu: &Gpu, path: &str) -> GraphicsResult<()> {
+        if let Some(name) = cameras::name_of(path) {
+            return self.load_camera(gpu, path, name);
+        }
         let old = self.images.peek(path).map(|(id, ..)| *id);
         let found = self.images.get(&self.files, path, |files, path| {
             let (w, h, rgba) = read_picture(files, path)?;
@@ -152,6 +198,7 @@ impl UiFeature {
                 self.textures.remove(old);
             }
         }
+        Ok(())
     }
 
     /// The game's letters with their pictures, which are loaded.
@@ -271,7 +318,7 @@ impl UiFeature {
             canvas.set_mask(None);
             if let Some(mask) = &item.mask {
                 // Without its file nothing is hidden.
-                if let Some((texture, ..)) = self.images.peek(&mask.image) {
+                if let Some((texture, ..)) = self.image(&mask.image) {
                     let [x, y, width, height] = mask.area;
                     let part = Rect::new(x, y, width, height);
                     canvas.set_transform(transform(mask.matrix));
@@ -315,7 +362,7 @@ impl UiFeature {
                     slice,
                     scale,
                 } => {
-                    let Some((texture, w, h)) = self.images.peek(image) else {
+                    let Some((texture, w, h)) = self.image(image) else {
                         // Something is there, though its file is not.
                         self.draw_box(canvas, sharp(*rect), color([1.0, 0.0, 1.0, 0.5]), 0.0, 0);
                         continue;
@@ -456,15 +503,15 @@ impl RenderFeature for UiFeature {
         };
         for item in &drawing.shapes {
             if let UiShape::Picture { image, .. } = &item.shape {
-                self.load_image(image);
+                self.load_image(ctx.gpu, image)?;
             }
             if let Some(mask) = &item.mask {
-                self.load_image(&mask.image);
+                self.load_image(ctx.gpu, &mask.image)?;
             }
         }
         if let UiFont::Pictures(own) = &drawing.font {
             for page in &own.pages {
-                self.load_image(page);
+                self.load_image(ctx.gpu, page)?;
             }
         }
         let Some(target) = ctx.target()? else {

@@ -185,6 +185,7 @@ impl Lights2d {
     fn glows(&mut self, ctx: &StepContext<'_>) -> Vec<Glow> {
         let mut glows = Vec::new();
         self.pictures.problems.sweep();
+        self.pictures.cameras = ctx.camera_pictures().shown();
         let sprites = ctx.snapshot.get::<StandardFrame>();
         for item in sprites.map_or(&[][..], |f| &f.sprites) {
             let sprite = &item.sprite;

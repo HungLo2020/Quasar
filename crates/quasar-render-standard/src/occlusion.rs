@@ -40,7 +40,7 @@ impl StandardPart for Occlusion {
     }
 
     fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
-        if step != Step::AfterSolid {
+        if step != Step::AfterSolid || ctx.is_picture() {
             return Ok(());
         }
         let wanted = ctx.indirect.is_some_and(|i| i.ambient_alpha);

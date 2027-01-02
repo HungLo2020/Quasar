@@ -32,6 +32,10 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ),
     ("Camera", "a view into the world"),
     (
+        "CameraPicture",
+        "what this camera sees becomes a picture for screens and mirrors",
+    ),
+    (
         "Character",
         "walks, climbs steps and jumps when your code says so",
     ),

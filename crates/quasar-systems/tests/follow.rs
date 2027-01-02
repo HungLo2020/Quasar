@@ -1,6 +1,7 @@
 //! A 2D camera comes after the player and stays in the level.
 use quasar_components::{
-    AssetRoot, Camera, ComponentsPlugin, FollowCamera, GlobalTransform, Motion, Transform,
+    AssetRoot, Camera, CameraPicture, ComponentsPlugin, FollowCamera, GlobalTransform, Motion,
+    Transform,
 };
 use quasar_math::Vec3;
 use quasar_runtime::prelude::*;
@@ -98,4 +99,32 @@ fn a_camera_follows_and_stays_in_the_level() {
     (own.area, own.speed) = ([0.0, -50.0, 200.0, 100.0], 0.0);
     app.frame(Duration::from_millis(50));
     assert!((at(&app).x - 49.0).abs() < 1e-3);
+}
+
+/// A picture has a shape of its own, which is not the window's.
+#[test]
+fn a_camera_with_a_picture_stays_in_the_level_by_the_shape_of_its_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    write_map(dir.path());
+    let mut app = App::new();
+    app.insert_resource(AssetRoot::folder(dir.path()));
+    app.add_plugins((ComponentsPlugin, TileMapPlugin, FollowCameraPlugin));
+    let world = app.world_mut();
+    world.spawn((TileMap::new("level.tilemap.json"), Transform::IDENTITY));
+    let player = world.spawn(Transform::from_xyz(-9.0, 0.0, 0.0)).id();
+    let camera = world
+        .spawn((
+            Transform::from_xyz(0.0, 0.0, 100.0),
+            Camera::orthographic(10.0),
+            CameraPicture {
+                size: [256, 256],
+                ..CameraPicture::default()
+            },
+            FollowCamera::default(),
+            ChildOf(player),
+        ))
+        .id();
+    app.frame(Duration::from_millis(50));
+    let at = app.world().get::<GlobalTransform>(camera).unwrap();
+    assert!((at.translation().x + 5.0).abs() < 1e-3, "{at:?}");
 }

@@ -26,6 +26,7 @@ Use the guide that matches your task:
 | `Step` | What happens |
 |---|---|
 | `Prepare` | Load files, upload data, pose models. Nothing is drawn |
+| `View` | Get ready for one camera: cull, sort, turn towards it. Runs again for each [camera with a picture](rendering-3d.md#cameras-that-draw-into-a-picture) |
 | `Shadows` | Shadow maps |
 | `Reflections` | Only while a [`ReflectionProbe`](realistic-lighting.md) is updated: the scene is drawn into the probe |
 | `Solid` | Solid objects. The target is cleared first |
@@ -35,6 +36,11 @@ Use the guide that matches your task:
 | `Post` | 2D light, shader packs, bloom, tone mapping |
 
 The UI is drawn after the last step.
+
+Cameras with a picture come between `Shadows` and `Reflections`. For each, the steps from
+`View` to `AfterSeeThrough` run with its `view` and target, and `ctx.is_picture()` is
+true. `Post` follows, except for parts with a scene target of their own. So do what depends on the camera in
+`View`, not in `Prepare`.
 
 The code that draws in these steps is split into *parts*. Within a step, parts run
 in the order of their number:

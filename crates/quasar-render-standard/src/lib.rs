@@ -31,8 +31,8 @@ use quasar_components::render::{
     AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Sprite, Text,
 };
 use quasar_components::{
-    BouncedLight, DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material, MotionSystems,
-    OutOfSight, Preloads, ReflectionProbe, SmoothMotion, ViewedLevel, Viewpoint,
+    BouncedLight, CameraPicture, DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material,
+    MotionSystems, OutOfSight, Preloads, ReflectionProbe, SmoothMotion, ViewedLevel, Viewpoint,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -48,6 +48,7 @@ use quasar_systems::sprites::{SHEET, SpriteSheets};
 use std::sync::Arc;
 
 mod bounced;
+mod cameras;
 #[cfg(feature = "clipboard")]
 mod clipboard;
 #[cfg(any(feature = "particles", feature = "sky"))]
@@ -86,6 +87,7 @@ mod voxel;
 #[cfg(feature = "water")]
 mod water;
 
+pub use cameras::{CameraPictures, PictureItem};
 #[cfg(feature = "terrain")]
 pub use foliage::{FoliageDrawing, FoliageFrame, FoliageItem, extract_foliage};
 #[cfg(feature = "lights-2d")]
@@ -181,6 +183,8 @@ pub struct TextItem {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StandardFrame {
     pub camera: Option<CameraItem>,
+    /// The cameras that draw into a picture.
+    pub pictures: Vec<PictureItem>,
     /// Those that move, or did a moment ago. For all of them:
     /// [`Self::all_meshes`].
     pub meshes: Vec<MeshItem>,
@@ -236,6 +240,15 @@ type MeshParts = (
     Option<Ref<'static, Material>>,
 );
 
+/// What a camera draws a picture from.
+type PictureParts = (
+    Entity,
+    &'static CameraPicture,
+    &'static Camera,
+    &'static GlobalTransform,
+    &'static InLevel,
+);
+
 /// Not what is hidden, or what only others see.
 type Shown = (
     Without<OutOfSight>,
@@ -255,7 +268,10 @@ pub fn extract_standard(
     texts: Query<(Entity, &Text, &GlobalTransform, &InLevel), Shown>,
     lighting: Query<(Entity, &Lighting3d, &InLevel)>,
     bounced: Query<(Entity, &BouncedLight, &GlobalTransform, &InLevel)>,
-    probes: Query<(Entity, &ReflectionProbe, &GlobalTransform, &InLevel)>,
+    (probes, pictures): (
+        Query<(Entity, &ReflectionProbe, &GlobalTransform, &InLevel)>,
+        Query<PictureParts, Without<Elsewhere>>,
+    ),
     (root, clock): (Res<AssetRoot>, Res<quasar_runtime::Clock>),
     mut sheets: ResMut<SpriteSheets>,
     #[cfg(feature = "sky")] sky: Option<Res<SkyNow>>,
@@ -302,6 +318,18 @@ pub fn extract_standard(
             camera: *c.camera,
             world: matrix(&c.drawn),
         }),
+        pictures: pictures
+            .iter()
+            .filter(|(.., level)| here(level))
+            .map(|(e, picture, camera, g, _)| PictureItem {
+                entity: e,
+                picture: picture.clone(),
+                camera: CameraItem {
+                    camera: *camera,
+                    world: matrix(&at(e, g)),
+                },
+            })
+            .collect(),
         meshes: moving,
         still: resting.end(),
         time: (clock.drawn_time() % 3600.0) as f32,
@@ -366,6 +394,7 @@ pub fn extract_standard(
     };
     // Query order is archetype order; draw in a stable order.
     frame.probes.sort_by_key(|p| p.entity);
+    frame.pictures.sort_by_key(|p| p.entity);
     frame.meshes.sort_by(|a, b| order(&a.world, &b.world));
     frame.sprites.sort_by(|a, b| order(&a.world, &b.world));
     frame.texts.sort_by(|a, b| order(&a.world, &b.world));
@@ -621,8 +650,11 @@ impl Plugin for StandardRenderPlugin {
         });
         app.insert_resource(RenderSetup::new(move |gpu| {
             let mut composer = Composer::new();
-            composer.add(0, StandardFeature::new(parts.clone()));
-            composer.add(UI_ORDER, UiFeature::new(gpu, files.clone())?);
+            let standard = StandardFeature::new(parts.clone());
+            let pictures = standard.camera_pictures();
+            composer.add(0, standard);
+            let ui = UiFeature::new(gpu, files.clone())?;
+            composer.add(UI_ORDER, ui.with_camera_pictures(pictures));
             if let Some(extra) = &extra {
                 extra(gpu, &mut composer)?;
             }
@@ -719,12 +751,55 @@ fn view_of(
     frame: Option<&StandardFrame>,
     aspect: f32,
 ) -> SceneView {
-    let view = camera_view(snapshot, frame, aspect);
-    looks::applied(
-        looks::look_at(snapshot, view.eye),
-        view,
-        backdrop(snapshot).is_some(),
-    )
+    with_look(snapshot, camera_view(snapshot, frame, aspect))
+}
+
+fn with_look(snapshot: &quasar_render_graph::RenderSnapshot<'_>, view: SceneView) -> SceneView {
+    let look = looks::look_at(snapshot, view.eye);
+    looks::applied(look, view, backdrop(snapshot).is_some())
+}
+
+/// What `camera` sees in a picture of its own.
+fn scene_view(
+    snapshot: &quasar_render_graph::RenderSnapshot<'_>,
+    camera: &CameraItem,
+    aspect: f32,
+) -> SceneView {
+    with_look(snapshot, view_through(snapshot, camera, aspect))
+}
+
+/// What is behind everything, and the light from all around.
+fn surroundings_of(
+    snapshot: &quasar_render_graph::RenderSnapshot<'_>,
+    camera: &Camera,
+) -> ([f32; 4], [f32; 3]) {
+    match backdrop(snapshot) {
+        Some(sky) => {
+            let [r, g, b] = sky.horizon;
+            ([r, g, b, 1.0], sky.ambient)
+        }
+        None => (camera.clear_color, camera.ambient),
+    }
+}
+
+fn view_through(
+    snapshot: &quasar_render_graph::RenderSnapshot<'_>,
+    item: &CameraItem,
+    aspect: f32,
+) -> SceneView {
+    let (clear, ambient) = surroundings_of(snapshot, &item.camera);
+    let world = item.world;
+    let view_projection = projection(item.camera.projection, aspect) * world.inverse();
+    SceneView {
+        view_projection,
+        steady: view_projection,
+        eye: world.w_axis.truncate(),
+        clear,
+        ambient,
+        forward: world
+            .transform_vector3(Vec3::NEG_Z)
+            .normalize_or(Vec3::NEG_Z),
+    }
 }
 
 fn camera_view(
@@ -734,11 +809,7 @@ fn camera_view(
 ) -> SceneView {
     let camera = frame.and_then(|f| f.camera);
     let camera = camera.map_or_else(Camera::default, |c| c.camera);
-    let (mut clear, mut ambient) = (camera.clear_color, camera.ambient);
-    if let Some(sky) = backdrop(snapshot) {
-        let [r, g, b] = sky.horizon;
-        (clear, ambient) = ([r, g, b, 1.0], sky.ambient);
-    }
+    let (clear, ambient) = surroundings_of(snapshot, &camera);
     if let Some(c) = CameraOverride::of(snapshot) {
         let inv = c.view.inverse();
         return SceneView {
@@ -751,19 +822,7 @@ fn camera_view(
         };
     }
     if let Some(item) = frame.and_then(|f| f.camera) {
-        let world = item.world;
-        let view = world.inverse();
-        let view_projection = projection(item.camera.projection, aspect) * view;
-        return SceneView {
-            view_projection,
-            steady: view_projection,
-            eye: world.w_axis.truncate(),
-            clear,
-            ambient,
-            forward: world
-                .transform_vector3(Vec3::NEG_Z)
-                .normalize_or(Vec3::NEG_Z),
-        };
+        return view_through(snapshot, &item, aspect);
     }
     // No camera: look at the origin from above and in front.
     let eye = NO_CAMERA;

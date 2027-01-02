@@ -46,6 +46,7 @@
 //!   `quasar-systems`.
 //! * [`particles`]: smoke, sparks and rain (`Particles`), simulated by
 //!   `quasar-systems` and drawn by the standard render plugin.
+//! * [`camera_picture`]: cameras that draw into a picture (`CameraPicture`)
 //! * [`follow`]: a 2D camera that keeps up with a node (`FollowCamera`)
 //! * [`seat`]: places to sit (`Seat`, `Sitting`), run by `quasar-systems`.
 //! * [`vehicle`]: cars and rovers (`Vehicle`, `Wheel`) and a camera that keeps
@@ -87,6 +88,7 @@ pub mod assets;
 pub mod behaviour;
 pub mod behaviour_tree;
 pub mod bones;
+pub mod camera_picture;
 pub mod follow;
 pub mod hidden;
 pub mod kind;
@@ -130,6 +132,7 @@ pub use bones::{
     BoneChange, BoneLimit, LimbOf, Limbs, Limp, MovesBone, Ragdoll, RagdollPart, RootMotion,
     RootMoved, RootMoves,
 };
+pub use camera_picture::{CameraPicture, PictureRefresh};
 pub use follow::FollowCamera;
 pub use hidden::{Hidden, OutOfSight};
 pub use kind::Kind;
@@ -218,6 +221,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<SeenByOthers>()
             .register_component::<Hidden>()
             .with_default::<Hidden>()
+            .register_component::<CameraPicture>()
+            .with_default::<CameraPicture>()
             .register_component::<Camera>()
             .with_default::<Camera>()
             .register_component::<Mesh>()

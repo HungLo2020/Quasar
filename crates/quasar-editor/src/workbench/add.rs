@@ -173,6 +173,14 @@ fn home_of(editor: &Editor, kind: &Kind) -> Option<String> {
     found.map(|n| n.id.clone())
 }
 
+/// The pictures that cameras of the scene draw.
+fn cameras(editor: &Editor) -> impl Iterator<Item = String> {
+    let pictures = editor.scene().nodes.iter();
+    let names = pictures.filter_map(|n| n.components.get("CameraPicture")?.get("name")?.as_str());
+    let names: std::collections::BTreeSet<&str> = names.filter(|n| !n.is_empty()).collect();
+    names.into_iter().map(|name| format!("camera:{name}"))
+}
+
 impl Workbench {
     /// Opens the list of things to add, to the scene or (`inside`) to the
     /// selected node.
@@ -194,6 +202,9 @@ impl Workbench {
         let mut files: Vec<String> = paths
             .filter(|path| inspector::file_fits(&row.path, path))
             .collect();
+        if inspector::takes_camera(&row.path) {
+            files.extend(cameras(editor));
+        }
         if matches!(&row.value, PropertyValue::Text(now) | PropertyValue::Asset(now) if !now.is_empty())
         {
             files.insert(0, String::new());

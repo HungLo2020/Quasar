@@ -209,9 +209,13 @@ def publish(args: argparse.Namespace) -> int:
         state = f"exists at {existing}" if existing else "does not exist yet"
         print(f"dry run: {tag} {state}; would release {args.sha} with these notes:\n{notes}")
         return 0
-    if existing:
+    if existing and existing != args.sha:
         print(f"error: {tag} already exists at {existing}; tags are never moved", file=sys.stderr)
         return 1
+    if existing and gh_api(f"repos/{REPO}/releases/tags/{tag}"):
+        print(f"{tag} is already published")
+        return 0
+    # GitHub sometimes makes the tag and then fails: the page is made now.
     subprocess.run([sys.executable, "tools/changelog.py", "check", "--tags"], cwd=ROOT, check=True)
     notes = subprocess.check_output(
         [sys.executable, "tools/changelog.py", "notes", args.version], cwd=ROOT, text=True

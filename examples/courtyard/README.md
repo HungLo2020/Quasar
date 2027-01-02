@@ -65,6 +65,9 @@ What to look at:
   [material graph](../../docs/material-graphs.md): moss grows at the foot of the walls
   and on what faces up. Double-click it in Assets to see its blocks. One of them is
   another graph, [patches.shader.json](assets/shaders/patches.shader.json).
+* **The screen beside the gate.** It shows who stands outside. `gate_camera` has a
+  [`CameraPicture`](../../docs/rendering-3d.md#cameras-that-draw-into-a-picture), and the
+  material of `gate_screen` glows with `camera:gate`.
 
 * **Cooked files.** `quasar-cook` [prepares](../../docs/cooking.md) the figures, paving and
   shaders as [cook.toml](cook.toml) says. The yard looks the same and is there sooner:

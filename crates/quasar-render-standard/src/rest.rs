@@ -156,7 +156,10 @@ impl Still {
             &ScenePass {
                 pass: PassOptions::load(),
                 detail: detail.unwrap_or_default().0,
-                leave_out_hidden: step == Step::Solid && scene.len() >= MANY,
+                leave_out_hidden: {
+                    // It is found out from what the last picture of this view hid.
+                    step == Step::Solid && !ctx.is_picture() && scene.len() >= MANY
+                },
                 // A probe stands in what would hide the room from it.
                 around_eye: step != Step::Reflections,
             },

@@ -398,6 +398,17 @@ impl VoxelWorlds {
             }
         }
         self.problems = problems;
+        Ok(())
+    }
+
+    /// Gets the worlds ready for a camera.
+    fn look(&mut self, ctx: &StepContext<'_>) {
+        self.stats.visible_chunks = 0;
+        for drawn in self.worlds.values_mut() {
+            if let Some(shared) = self.shared.get_mut(&drawn.shared) {
+                drawn.see(ctx, &mut shared.voxels, &mut self.stats);
+            }
+        }
         self.see_through.clear();
         let grids: HashMap<GridId, &Drawn> = self
             .worlds
@@ -417,7 +428,6 @@ impl VoxelWorlds {
                 }
             }
         }
-        Ok(())
     }
 
     /// Lets the light of ships and that around them count on each other,
@@ -740,9 +750,19 @@ impl Drawn {
             }
         }
 
+        Ok(())
+    }
+
+    /// Finds out what a camera can see of it.
+    fn see(
+        &mut self,
+        ctx: &StepContext<'_>,
+        voxels: &mut VoxelRenderer,
+        stats: &mut VoxelDrawStats,
+    ) {
         // What walls hide is not drawn. A world that is all there is seen
         // from outside, where there are no chunks to look through.
-        let cells = CellSpace::of(&GlobalTransform(Affine3A::from_mat4(world)));
+        let cells = CellSpace::of(&GlobalTransform(Affine3A::from_mat4(self.world)));
         let eye = cells.inside.transform_point3(ctx.view.eye);
         let base = cells.base / EDGE;
         let start = base + (eye / EDGE as f32).floor().as_ivec3();
@@ -762,7 +782,6 @@ impl Drawn {
         }
         let visible = self.visible.as_ref();
         stats.visible_chunks += visible.map_or(self.graph.len(), BTreeSet::len);
-        Ok(())
     }
 
     /// All that moved with it since the last frame.
@@ -914,6 +933,10 @@ impl StandardPart for VoxelWorlds {
                 let empty = VoxelFrame::default();
                 self.update(ctx.snapshot.get().unwrap_or(&empty), ctx)
             }
+            Step::View => {
+                self.look(ctx);
+                Ok(())
+            }
             Step::Shadows => {
                 for shared in self.shared.values_mut() {
                     let casts = |w: &Drawn| w.shared == shared.id && w.settings.shadows;
@@ -993,6 +1016,8 @@ impl StandardPart for VoxelWorlds {
                 opaque: false,
                 cutout: false,
                 translucent_order: Some(chunks.collect()),
+                // They stay in the order that is right for the frame.
+                sort_translucent: !ctx.is_picture(),
                 ..VoxelPassOptions::load()
             };
             self.draw_shared(run[0].0, ctx, &options)?;

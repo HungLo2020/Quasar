@@ -8,6 +8,7 @@
 //!
 //! Parts are registered in [`StandardParts`], which is also how a game
 //! replaces one of Quasar's parts or turns it off.
+use super::cameras::{CameraPictures, Cameras};
 use super::frames::{self, Frames};
 use super::probes::{Probes, ROOMS};
 use super::screen::Screen;
@@ -39,6 +40,11 @@ pub enum Step {
     /// Get ready: load and upload what this frame needs, pose, simulate.
     /// Nothing is drawn yet, and there are no shadow maps yet.
     Prepare,
+    /// Get ready for one camera ([`StepContext::view`]): what faces it, what it
+    /// can't see. Runs after [`Self::Prepare`], and again each time that the
+    /// steps after it are for another camera
+    /// ([`StepContext::is_picture`]).
+    View,
     /// Draw into the shadow maps ([`StepContext::shadow_maps`]). Runs only
     /// when there are any and something casts shadows, and once more for
     /// those that parts brought ([`StandardPart::shadow_maps`]).
@@ -66,6 +72,7 @@ impl Step {
     pub fn name(self) -> &'static str {
         match self {
             Self::Prepare => "prepare",
+            Self::View => "view",
             Self::Shadows => "shadows",
             Self::Reflections => "reflections",
             Self::Solid => "solid",
@@ -158,6 +165,8 @@ pub struct StepContext<'f> {
     /// step there, unless the part ends steps of its own; then it does so
     /// for all of its work.
     pub steps: &'f GpuSteps,
+    pictures: &'f CameraPictures,
+    is_picture: bool,
     commands: &'f mut Vec<CommandBuffer>,
     stats: &'f mut FeatureStats,
 }
@@ -166,6 +175,20 @@ impl StepContext<'_> {
     /// Adds recorded work to the frame, after everything added so far.
     pub fn submit(&mut self, commands: CommandBuffer) {
         self.commands.push(commands);
+    }
+
+    /// Whether this is for a [`CameraPicture`](quasar_components::CameraPicture),
+    /// and not for the frame itself. All parts draw in both. What a part keeps
+    /// from frame to frame for its view, or in the size of the frame, is the
+    /// frame's own: leave it out of pictures. A part with a
+    /// [`StandardPart::scene_target`] gets no [`Step::Post`] in them.
+    pub fn is_picture(&self) -> bool {
+        self.is_picture
+    }
+
+    /// The pictures that cameras draw, for a part that shows pictures.
+    pub fn camera_pictures(&self) -> &CameraPictures {
+        self.pictures
     }
 
     /// Counts draws and uploaded bytes in the frame's report.
@@ -462,6 +485,22 @@ const MAX_RUNS: usize = 48;
 /// Something see-through: its layer, its part and which of the part's it is.
 type Thing = (i32, usize, usize);
 
+/// The see-through things of all `parts`, far to near.
+fn see_through_order<'p>(
+    parts: impl Iterator<Item = &'p dyn StandardPart>,
+    view: &SceneView,
+) -> Vec<Thing> {
+    let mut things: Vec<(SeeThrough, (usize, usize))> = Vec::new();
+    for (p, part) in parts.enumerate() {
+        let of_part = part.see_through(view).into_iter().enumerate();
+        things.extend(of_part.map(|(i, at)| (at, (p, i))));
+    }
+    things
+        .sort_by(|(a, _), (b, _)| (a.layer.cmp(&b.layer)).then(b.distance.total_cmp(&a.distance)));
+    let things = things.into_iter();
+    things.map(|(at, (part, i))| (at.layer, part, i)).collect()
+}
+
 /// Splits sorted things (by layer, then far to near) into runs of one part.
 /// Returns the order to draw them in and where each run ends.
 fn runs(sorted: &mut [Thing], max: usize) -> Vec<std::ops::Range<usize>> {
@@ -497,6 +536,7 @@ pub struct StandardFeature {
     bounced: bounced::Bounced,
     probes: Probes,
     screen: Screen,
+    cameras: Cameras,
     frames: Frames,
     /// For targets that come without a depth.
     depth: Option<vulkanic_gal::Texture>,
@@ -514,10 +554,16 @@ impl StandardFeature {
             bounced: Default::default(),
             probes: Default::default(),
             screen: Default::default(),
+            cameras: Default::default(),
             frames: Default::default(),
             depth: None,
             problems: Vec::new(),
         }
+    }
+
+    /// The pictures that cameras draw, for features that show them.
+    pub fn camera_pictures(&self) -> CameraPictures {
+        self.cameras.pictures.clone()
     }
 
     /// Builds parts that were added and frees ones that were removed.
@@ -583,7 +629,7 @@ fn cast(
     view: &SceneView,
     quality: ShadowQuality,
     casters: &[ShadowCaster<'_>],
-    parts: &[&mut Box<dyn StandardPart>],
+    parts: &[&dyn StandardPart],
 ) -> GraphicsResult<Option<shadows::Prepared>> {
     let own: Vec<_> = parts.iter().filter(|p| p.casts_shadows()).collect();
     if casters.is_empty() && own.is_empty() {
@@ -668,12 +714,15 @@ impl RenderFeature for StandardFeature {
             || self.bounced.is_loading()
             || self.probes.is_loading()
             || self.screen.loading
+            || self.cameras.is_loading()
             || self.frames.is_settling()
     }
 
     fn record(&mut self, ctx: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
         let gpu = ctx.gpu;
         self.sync(gpu)?;
+        self.cameras.start(gpu, ctx.snapshot.get())?;
+        let pictures = self.cameras.pictures.clone();
         let window = self.with_depth(gpu, ctx.info())?;
         let mut parts: Vec<&mut Box<dyn StandardPart>> = self
             .parts
@@ -739,12 +788,15 @@ impl RenderFeature for StandardFeature {
                     output: $output,
                     commands: &mut commands,
                     steps,
+                    pictures: &pictures,
+                    is_picture: false,
                     stats: &mut stats,
                 }
             };
         }
         for part in &mut parts {
             timed(part, Step::Prepare, step!(&scene, &scene, None, &[]))?;
+            timed(part, Step::View, step!(&scene, &scene, None, &[]))?;
         }
 
         normals = parts.iter().find_map(|p| p.normals());
@@ -798,7 +850,8 @@ impl RenderFeature for StandardFeature {
         if steps.takes_pictures() {
             shadows.forget();
         }
-        let prepared = cast(shadows, gpu, &items, &view, quality, &casters, &parts)?;
+        let own: Vec<&dyn StandardPart> = parts.iter().map(|p| &***p).collect();
+        let prepared = cast(shadows, gpu, &items, &view, quality, &casters, &own)?;
         drop(casters);
         let mut binding = None;
         if let Some(prepared) = prepared {
@@ -847,8 +900,113 @@ impl RenderFeature for StandardFeature {
             color = [r, g, b, a];
         }
 
-        // One side of a picture for what mirrors.
         let loading = parts.iter().any(|p| p.is_loading());
+        let shots = self.cameras.shots(gpu, ctx.snapshot, frame)?;
+        let plain = indirect.clone().filter(|_| !shots.is_empty());
+        let plain = plain.map(|indirect| IndirectLight {
+            screen: None,
+            ambient_alpha: false,
+            ..indirect
+        });
+        for shot in &shots {
+            // Parts draw again for each view, with what they write into the
+            // same buffers before the work is done.
+            gpu.queue.submit(commands.drain(..));
+            // All of it is one step.
+            let start = steps.start(&commands);
+            let untimed = GpuSteps::default();
+            let items = super::lights_of(frame, shot.view.eye);
+            let lit = lit.is_some();
+            let lights: Vec<Light> = items.iter().map(|l| light_of(l, lit)).collect();
+            macro_rules! shot {
+                ($shadows:expr, $maps:expr) => {
+                    &mut StepContext {
+                        gpu,
+                        snapshot: ctx.snapshot,
+                        frame: ctx.frame,
+                        view: &shot.view,
+                        lights: &lights,
+                        shadows: $shadows,
+                        shadow_maps: $maps,
+                        normals: None,
+                        indirect: plain.as_ref(),
+                        target: &shot.target,
+                        output: &shot.target,
+                        commands: &mut commands,
+                        steps: &untimed,
+                        pictures: &pictures,
+                        is_picture: true,
+                        stats: &mut stats,
+                    }
+                };
+            }
+            let mut parts: Vec<(&mut Box<dyn StandardPart>, bool)> = (parts.iter_mut())
+                .zip(&nested)
+                .filter(|(part, _)| !shot.without.iter().any(|name| name == part.name()))
+                .map(|(part, nested)| (&mut **part, nested.is_some()))
+                .collect();
+            for (part, _) in &mut parts {
+                part.draw(Step::View, shot!(None, &[]))?;
+            }
+            let mut binding = None;
+            if shot.shadows {
+                let casters = parts.iter().flat_map(|(p, _)| p.shadow_casters());
+                let casters: Vec<ShadowCaster<'_>> = casters.collect();
+                let own: Vec<&dyn StandardPart> = parts.iter().map(|(p, _)| &***p).collect();
+                let shadows = &mut self.cameras.shadows;
+                shadows.time = time;
+                let view = &shot.view;
+                let prepared = cast(shadows, gpu, &items, view, quality, &casters, &own)?;
+                drop(casters);
+                if let Some(prepared) = prepared {
+                    binding = Some(prepared.binding);
+                    let maps = prepared.maps;
+                    if !maps.is_empty() {
+                        commands.push(prepared.commands);
+                        for (part, _) in parts.iter_mut().filter(|(p, _)| p.casts_shadows()) {
+                            part.draw(Step::Shadows, shot!(None, &maps))?;
+                        }
+                    }
+                }
+            }
+            let shadows = binding.as_ref();
+            let mut color = shot.view.clear;
+            if lit {
+                let [r, g, b, a] = color;
+                let [r, g, b] = chosen_light([r, g, b]);
+                color = [r, g, b, a];
+            }
+            commands.push(clear(gpu, &shot.target, color));
+            for step in [Step::Solid, Step::AfterSolid] {
+                for (part, _) in &mut parts {
+                    part.draw(step, shot!(shadows, &[]))?;
+                }
+            }
+            let mut order = see_through_order(parts.iter().map(|(p, _)| &***p), &shot.view);
+            for run in runs(&mut order, MAX_RUNS) {
+                let part = order[run.start].1;
+                let items: Vec<usize> = order[run].iter().map(|(.., i)| *i).collect();
+                (parts[part].0).draw_see_through(&items, shot!(shadows, &[]))?;
+            }
+            for (part, _) in &mut parts {
+                part.draw(Step::AfterSeeThrough, shot!(shadows, &[]))?;
+            }
+            for (part, _) in parts.iter_mut().filter(|(_, has_target)| !has_target) {
+                part.draw(Step::Post, shot!(shadows, &[]))?;
+            }
+            let frame = frame.expect("its cameras are in it");
+            let work = (self.cameras).finish(gpu, ctx.snapshot, frame, shot, loading)?;
+            commands.extend(work);
+            steps.end(start, &mut commands, format_args!("camera {}", shot.name));
+        }
+        if !shots.is_empty() {
+            gpu.queue.submit(commands.drain(..));
+            for part in &mut parts {
+                timed(part, Step::View, step!(&scene, &scene, None, &[]))?;
+            }
+        }
+
+        // One side of a picture for what mirrors.
         let settled = self.bounced.is_settled();
         let probes = &mut self.probes;
         if let Some(side) = probes.next(gpu, frame, &view, &lights, settled, loading)? {
@@ -877,6 +1035,8 @@ impl RenderFeature for StandardFeature {
                         output: &side.target,
                         commands: &mut commands,
                         steps: &untimed,
+                        pictures: &pictures,
+                        is_picture: false,
                         stats: &mut stats,
                     }
                 };
@@ -885,7 +1045,8 @@ impl RenderFeature for StandardFeature {
                 parts.iter().flat_map(|p| p.shadow_casters()).collect();
             let shadows = &mut probes.shadows;
             shadows.time = time;
-            let prepared = cast(shadows, gpu, &items, &side.view, quality, &casters, &parts)?;
+            let own: Vec<&dyn StandardPart> = parts.iter().map(|p| &***p).collect();
+            let prepared = cast(shadows, gpu, &items, &side.view, quality, &casters, &own)?;
             drop(casters);
             let mut binding = None;
             if let Some(prepared) = prepared {
@@ -925,19 +1086,7 @@ impl RenderFeature for StandardFeature {
         commands.extend(work);
         steps.end(start, &mut commands, "screen reflections");
 
-        // See-through things of all parts, far to near.
-        let mut things: Vec<(SeeThrough, (usize, usize))> = Vec::new();
-        for (p, part) in parts.iter().enumerate() {
-            let of_part = part.see_through(&view).into_iter().enumerate();
-            things.extend(of_part.map(|(i, at)| (at, (p, i))));
-        }
-        things.sort_by(|(a, _), (b, _)| {
-            (a.layer.cmp(&b.layer)).then(b.distance.total_cmp(&a.distance))
-        });
-        let mut order: Vec<Thing> = things
-            .into_iter()
-            .map(|(at, (part, i))| (at.layer, part, i))
-            .collect();
+        let mut order = see_through_order(parts.iter().map(|p| &***p), &view);
         for run in runs(&mut order, MAX_RUNS) {
             let part = order[run.start].1;
             let items: Vec<usize> = order[run].iter().map(|(.., i)| *i).collect();
@@ -998,12 +1147,12 @@ impl RenderFeature for StandardFeature {
             current = output;
         }
 
-        if !parts
-            .iter()
-            .flat_map(|p| p.problems())
-            .eq(self.problems.iter())
-        {
-            self.problems = parts.iter().flat_map(|p| p.problems()).cloned().collect();
+        let problems = || {
+            let of_parts = parts.iter().flat_map(|p| p.problems());
+            of_parts.chain(&self.cameras.problems)
+        };
+        if !problems().eq(self.problems.iter()) {
+            self.problems = problems().cloned().collect();
         }
         ctx.push(commands);
         Ok(stats)
@@ -1017,6 +1166,7 @@ impl RenderFeature for StandardFeature {
             map.release(gpu)?;
         }
         self.probes.release(gpu)?;
+        self.cameras.release(gpu)?;
         self.frames = Frames::default();
         self.shadows.release();
         gpu.wait()

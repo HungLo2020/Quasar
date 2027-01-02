@@ -254,7 +254,7 @@ pub(super) struct ParticlePart {
     effects: Vec<(SeeThrough, Placed)>,
     many: HashMap<(Entity, usize), Many>,
     /// Where each of the [`ManyParticlesFrame`] goes.
-    many_at: Vec<SeeThrough>,
+    many_at: Vec<(i32, Vec3)>,
 }
 
 impl ParticlePart {
@@ -276,7 +276,7 @@ impl ParticlePart {
         Ok(())
     }
 
-    /// Makes the meshes of this frame.
+    /// Makes the meshes for a camera, which they face.
     fn arrange(&mut self, frame: &ParticleFrame, ctx: &StepContext<'_>) -> GraphicsResult<()> {
         let facing = Facing::new(ctx.view.view_projection);
         for item in &frame.0 {
@@ -333,10 +333,7 @@ impl ParticlePart {
             .retain(|key, _| items.iter().any(|i| (i.entity, i.index) == *key));
         self.many_at.clear();
         for item in items {
-            self.many_at.push(SeeThrough {
-                layer: item.cloud.effect.layer,
-                distance: ctx.view.distance(item.at),
-            });
+            self.many_at.push((item.cloud.effect.layer, item.at));
             let key = (item.entity, item.index);
             let effect = &item.cloud.effect;
             let fits = |m: &Many| m.system.capacity() as usize >= effect.most();
@@ -399,19 +396,26 @@ impl StandardPart for ParticlePart {
 
     fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
         if step == Step::Prepare {
-            self.clear(ctx.gpu)?;
             self.pictures.problems.sweep();
+            self.pictures.cameras = ctx.camera_pictures().shown();
+            self.advance_many(ctx)?;
+        }
+        if step == Step::View {
+            self.clear(ctx.gpu)?;
             if let Some(frame) = ctx.snapshot.get::<ParticleFrame>() {
                 self.arrange(frame, ctx)?;
             }
-            self.advance_many(ctx)?;
         }
         Ok(())
     }
 
-    fn see_through(&self, _view: &SceneView) -> Vec<SeeThrough> {
+    fn see_through(&self, view: &SceneView) -> Vec<SeeThrough> {
         let few = self.effects.iter().map(|(at, _)| *at);
-        few.chain(self.many_at.iter().copied()).collect()
+        let many = self.many_at.iter().map(|(layer, at)| SeeThrough {
+            layer: *layer,
+            distance: view.distance(*at),
+        });
+        few.chain(many).collect()
     }
 
     fn draw_see_through(

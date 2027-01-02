@@ -52,6 +52,11 @@ impl Glass {
         self.drawn.clear();
     }
 
+    /// Starts to count, before each [`Self::expect`] of a view.
+    pub fn look(&mut self) {
+        self.left = 0;
+    }
+
     /// Counts `thing` if it is glass that needs a copy.
     pub fn expect(&mut self, thing: &Placed, view: &Mat4) {
         let needs = thing.is_glass() && meet(&area_of(thing, view), &ALL);

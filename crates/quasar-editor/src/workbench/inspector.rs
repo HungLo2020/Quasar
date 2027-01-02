@@ -1062,6 +1062,14 @@ fn takes_file(component: &str, field: &str, value: &PropertyValue) -> bool {
     known || (written && !text.contains(' ') && !matches!(name, "text" | "title" | "hint" | "tip"))
 }
 
+/// Whether the field `address` can show what a camera draws.
+pub(super) fn takes_camera(address: &str) -> bool {
+    let field = address.split(':').next_back().unwrap_or(address);
+    let component = field.split('.').next().unwrap_or(field);
+    let name = field.rsplit('.').next().unwrap_or(field);
+    is_ours(component) && matches!(name, "texture" | "image" | "glow_map")
+}
+
 /// Whether the file at `path` is one for the field `address`.
 pub(super) fn file_fits(address: &str, path: &str) -> bool {
     let field = address.split(':').next_back().unwrap_or(address);

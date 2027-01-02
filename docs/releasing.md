@@ -97,6 +97,10 @@ prints. This takes a few minutes if the commit was checked on a branch.
 Never push a tag by hand and never move one: a tag means that every workflow passed on
 that commit.
 
+If GitHub itself fails while the job creates the release, for example with an HTTP 500,
+run the failed job again. A tag that is already there, on the same commit, only gets its
+release page.
+
 If a check fails, push the fix as a new commit whose subject starts the same way, such
 as `Release Quasar X.Y.Z (retry: fix clippy)`. That commit is then checked and released
 instead. A commit with any other subject is checked but not released.

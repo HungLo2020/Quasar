@@ -52,7 +52,7 @@ pub use quasar_components::ui::*;
 use crate::files::picture_size;
 use font::Measure;
 use quasar_assets::{AssetCache, AssetFiles};
-use quasar_components::{AssetRoot, InLevel, ViewedLevel};
+use quasar_components::{AssetRoot, CameraPicture, InLevel, ViewedLevel};
 use quasar_ui::{
     Edges, NodeId, PaintMask, PaintTransform, Rect, Ui, UiBindings, UiEvent, UiInputEvent, UiKey,
     UiValue, Vec2, Widget,
@@ -185,6 +185,7 @@ pub struct UiEntities<'w, 's> {
     changed: Any<'w, 's, ChangedPart>,
     moved: Any<'w, 's, (Moved, AnyPart)>,
     moved_above: Any<'w, 's, Moved>,
+    cameras: Query<'w, 's, &'static CameraPicture>,
 }
 
 impl UiEntities<'_, '_> {
@@ -208,6 +209,14 @@ impl UiEntities<'_, '_> {
         !self.changed.is_empty()
             || !self.moved.is_empty()
             || above.iter().any(|e| self.moved_above.contains(*e))
+    }
+
+    /// The size of the picture that a camera draws for `image`.
+    fn camera_size(&self, image: &str) -> Option<Vec2> {
+        let name = image.strip_prefix(CameraPicture::PREFIX)?;
+        let found = self.cameras.iter().find(|c| c.name == name)?;
+        let [width, height] = found.size.map(|s| s as f32);
+        Some(Vec2::new(width, height))
     }
 
     fn effect(&self, spec: &Spec) -> Option<&UiEffect> {
@@ -304,6 +313,8 @@ pub struct UiScreen {
     measure: Option<Measure>,
     /// The sizes of pictures.
     images: AssetCache<Vec2>,
+    /// The sizes of those that cameras draw.
+    cameras: HashMap<String, Option<Vec2>>,
     size: [u32; 2],
     scale: f32,
     press: Option<Press>,
@@ -340,6 +351,7 @@ impl Default for UiScreen {
             fonts: AssetCache::default(),
             measure: None,
             images: AssetCache::default(),
+            cameras: HashMap::new(),
             size: [0, 0],
             scale: 1.0,
             press: None,
@@ -537,13 +549,18 @@ impl UiScreen {
     }
 
     /// Reads the sizes of the pictures in `specs`; whether one changed.
-    fn load_images(&mut self, specs: &[Spec], files: &AssetFiles) -> bool {
+    fn load_images(&mut self, specs: &[Spec], entities: &UiEntities, files: &AssetFiles) -> bool {
         let mut any = false;
+        let mut cameras = HashMap::new();
         for spec in specs {
             let Kind::Picture(UiPicture { image, .. }) = &spec.kind else {
                 continue;
             };
             if image.is_empty() {
+                continue;
+            }
+            if image.starts_with(CameraPicture::PREFIX) {
+                cameras.insert(image.clone(), entities.camera_size(image));
                 continue;
             }
             let read = |files: &AssetFiles, path: &str| {
@@ -556,6 +573,8 @@ impl UiScreen {
                 any = true;
             }
         }
+        any |= cameras != self.cameras;
+        self.cameras = cameras;
         any
     }
 
@@ -583,7 +602,7 @@ impl UiScreen {
             return;
         }
         let new_font = self.load_font(settings, files);
-        let new_images = self.load_images(specs, files);
+        let new_images = self.load_images(specs, entities, files);
         let fit = |axis: usize| {
             let fit = size[axis] as f32 / settings.size[axis];
             if fit.is_finite() { fit } else { 1.0 }
@@ -593,10 +612,14 @@ impl UiScreen {
         (self.size, self.scale) = (size, scale);
         let viewport = Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32);
         let measure = self.measure.as_ref().expect("the font was loaded");
-        let images = &self.images;
+        let (images, cameras) = (&self.images, &self.cameras);
         let image = |path: &str| match path {
             "" => Vec2::ZERO,
-            path => images.peek(path).copied().unwrap_or(Vec2::new(64.0, 64.0)),
+            path => match cameras.get(path) {
+                Some(size) => *size,
+                None => images.peek(path).copied(),
+            }
+            .unwrap_or(Vec2::new(64.0, 64.0)),
         };
         let done = if new_font || new_images {
             None

@@ -124,7 +124,7 @@ lets clicks between its children through to the game.
 | Component | Shows | Sends |
 |---|---|---|
 | `UiLabel` | Text, wrapped by default | |
-| `UiPicture` | A picture, or an `area` of one | |
+| `UiPicture` | A picture, an `area` of one, or what a [camera](rendering-3d.md#cameras-that-draw-into-a-picture) sees | |
 | `UiBar` | `value` out of `max`, for health or progress | |
 | `UiButton` | A button with text, a picture or both | `clicked` |
 | `UiToggle` | A checkbox | `changed` |

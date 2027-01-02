@@ -1,6 +1,6 @@
 //! The UI components in a running app, used with the mouse and keyboard the
 //! way a player, a script or an AI does.
-use quasar_components::{AssetRoot, InLevel, Level, ViewedLevel};
+use quasar_components::{AssetRoot, Camera, CameraPicture, InLevel, Level, ViewedLevel};
 use quasar_input::{
     Binding, Bindings, Button, GamepadAxis, GamepadButton, InputEvent, InputState, Key, MouseButton,
 };
@@ -1069,4 +1069,24 @@ fn problems_are_told_while_something_has_them() {
     assert_eq!(problems(&mut app, &right), 0);
     assert_eq!(problems(&mut app, &wrong), 1);
     assert_eq!(problems(&mut app, &|e| e.despawn()), 0);
+}
+
+#[test]
+fn a_picture_from_a_camera_is_as_large_as_the_camera_makes_it() {
+    let mut app = app();
+    let w = app.world_mut();
+    let shown = UiPicture::new("camera:mirror");
+    let shown = w.spawn((shown, UiPlace::default())).id();
+    let picture = CameraPicture {
+        name: "mirror".into(),
+        size: [200, 100],
+        ..CameraPicture::default()
+    };
+    let camera = w.spawn((Camera::default(), picture)).id();
+    assert_eq!(rect(&mut app, shown), Rect::new(0.0, 0.0, 200.0, 100.0));
+    let mut picture = app.world_mut().get_mut::<CameraPicture>(camera).unwrap();
+    picture.size = [300, 50];
+    assert_eq!(rect(&mut app, shown), Rect::new(0.0, 0.0, 300.0, 50.0));
+    let screen = app.world().resource::<UiScreen>();
+    assert_eq!(screen.problems().count(), 0);
 }

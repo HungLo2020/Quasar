@@ -24,7 +24,7 @@ use quasar_components::render::{
 };
 use quasar_components::ui::UiPlace;
 use quasar_components::{
-    DrawnTransforms, GlobalTransform, InLevel, Sky, TileMap, Transform, ViewedLevel,
+    CameraPicture, DrawnTransforms, GlobalTransform, InLevel, Sky, TileMap, Transform, ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
@@ -585,8 +585,9 @@ impl GameViewport {
             &GlobalTransform,
             Option<&InLevel>,
             AnyOf<(&Sprite, &Text, &Camera, &TileMap)>,
+            Option<&CameraPicture>,
         )>();
-        for (entity, at, own_level, (sprite, text, camera, map)) in all.iter(world) {
+        for (entity, at, own_level, (sprite, text, camera, map), picture) in all.iter(world) {
             if own_level.is_some_and(|l| level.is_some_and(|v| *l != v)) {
                 continue;
             }
@@ -630,7 +631,8 @@ impl GameViewport {
             if let Some(camera) = camera
                 && let Projection::Orthographic { height, .. } = camera.projection
             {
-                let size = [height * 16.0 / 9.0, height];
+                let [w, h] = picture.map_or([16, 9], |p| p.size.map(|s| s.max(1)));
+                let size = [height * w as f32 / h as f32, height];
                 add(FlatKind::Camera, i32::MAX, around(&at, size), None);
             }
             #[cfg(feature = "tilemap")]

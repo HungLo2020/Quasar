@@ -295,6 +295,19 @@ fn post(look: &SceneLook, lighting: Option<&Lighting3d>, smooth: bool) -> Option
     (!same).then_some(post)
 }
 
+/// The settings of the pass that finishes a picture that a camera at `eye`
+/// draws. There is always one, since it isn't drawn where it is shown.
+pub(super) fn finish_of(snapshot: &RenderSnapshot<'_>, eye: Vec3) -> PostSettings {
+    let look = look_at(snapshot, eye).unwrap_or_else(nothing);
+    let edges = snapshot.get::<LookFrame>().map(|f| f.edges);
+    // Its frames are not added up.
+    let smooth = edges == Some(EdgeSmoothing::Temporal) || smooths(snapshot);
+    post(&look, super::lighting_of(snapshot), smooth).unwrap_or_else(|| PostSettings {
+        output: OutputEncoding::Linear,
+        ..nothing().post_settings()
+    })
+}
+
 /// Draws the frame in HDR and finishes the picture.
 #[derive(Default)]
 pub(super) struct Looks {
@@ -337,7 +350,7 @@ impl StandardPart for Looks {
     }
 
     fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
-        let (Step::AfterSolid | Step::Post, true) = (step, self.used) else {
+        let (Step::AfterSolid | Step::Post, true) = (step, self.used && !ctx.is_picture()) else {
             return Ok(());
         };
         let Some(scene) = &self.scene else {

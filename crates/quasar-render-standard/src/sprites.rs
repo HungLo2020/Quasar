@@ -16,8 +16,7 @@ pub(super) struct Sprites {
     /// For a sprite without a picture.
     white: Image,
     pictures: Pictures,
-    /// This frame's, with where they are sorted.
-    sprites: Vec<(SeeThrough, SpriteItem)>,
+    sprites: Vec<SpriteItem>,
     /// Drawn this frame.
     meshes: Vec<Placed>,
 }
@@ -94,6 +93,7 @@ impl Sprites {
     fn arrange(&mut self, frame: &StandardFrame, ctx: &StepContext<'_>) -> GraphicsResult<()> {
         self.sprites.clear();
         self.pictures.problems.sweep();
+        self.pictures.cameras = ctx.camera_pictures().shown();
         for item in &frame.sprites {
             let world = item.world;
             if !world.is_finite() || item.sprite.tint[3] <= 0.0 {
@@ -108,11 +108,7 @@ impl Sprites {
                 self.surface
                     .set_texture_sampler(ctx.gpu, &picture.view, &self.sharp, false)?;
             }
-            let at = SeeThrough {
-                layer: item.sprite.layer,
-                distance: ctx.view.distance(world.w_axis.truncate()),
-            };
-            self.sprites.push((at, item.clone()));
+            self.sprites.push(item.clone());
         }
         Ok(())
     }
@@ -143,8 +139,12 @@ impl StandardPart for Sprites {
         Ok(())
     }
 
-    fn see_through(&self, _view: &SceneView) -> Vec<SeeThrough> {
-        self.sprites.iter().map(|(at, _)| *at).collect()
+    fn see_through(&self, view: &SceneView) -> Vec<SeeThrough> {
+        let at = |item: &SpriteItem| SeeThrough {
+            layer: item.sprite.layer,
+            distance: view.distance(item.world.w_axis.truncate()),
+        };
+        self.sprites.iter().map(at).collect()
     }
 
     fn draw_see_through(
@@ -153,7 +153,7 @@ impl StandardPart for Sprites {
         ctx: &mut StepContext<'_>,
     ) -> GraphicsResult<()> {
         let first = self.meshes.len();
-        let item = |i: &usize| &self.sprites[*i].1;
+        let item = |i: &usize| &self.sprites[*i];
         for run in items.chunk_by(|a, b| same(item(a), item(b))) {
             let sprite = &item(&run[0]).sprite;
             let picture = self.pictures.get(&item(&run[0]).picture, sprite.smooth);

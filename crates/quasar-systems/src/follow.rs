@@ -3,7 +3,9 @@
 pub use quasar_components::FollowCamera;
 
 use crate::global;
-use quasar_components::{Camera, InLevel, Motion, Projection, Transform, propagate_transforms};
+use quasar_components::{
+    Camera, CameraPicture, InLevel, Motion, Projection, Transform, propagate_transforms,
+};
 use quasar_ecs::prelude::*;
 use quasar_math::Vec3;
 use quasar_runtime::{App, Clock, Plugin, PostTick, WindowSize};
@@ -46,7 +48,7 @@ fn follow(world: &mut World) {
     let mut all = world.query::<(
         Entity,
         &FollowCamera,
-        Option<&Camera>,
+        Option<(&Camera, Option<&CameraPicture>)>,
         &ChildOf,
         Option<&InLevel>,
         Option<&Following>,
@@ -55,7 +57,7 @@ fn follow(world: &mut World) {
         .iter(world)
         .map(|(e, f, c, above, level, before)| {
             let level = level.copied().unwrap_or_default();
-            let lens = c.map(|c| c.projection);
+            let lens = c.map(|(c, p)| (c.projection, p.map(|p| p.size)));
             (e, *f, lens, above.parent(), level, before.copied())
         })
         .collect();
@@ -70,7 +72,13 @@ fn follow(world: &mut World) {
     };
     for (entity, camera, lens, target, level, before) in all {
         let view = match lens {
-            Some(Projection::Orthographic { height, .. }) => [height * shape, height],
+            Some((Projection::Orthographic { height, .. }, picture)) => {
+                let shape = match picture {
+                    Some([w, h]) => w.max(1) as f32 / h.max(1) as f32,
+                    None => shape,
+                };
+                [height * shape, height]
+            }
             _ => [0.0; 2],
         };
         let [left, bottom, width, height] = camera.area;

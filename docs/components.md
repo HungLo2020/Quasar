@@ -67,7 +67,7 @@ defaults as JSON.
 
 | Topic | Components |
 |---|---|
-| [3D scenes](rendering-3d.md) | `Camera`, `Mesh`, `Light`, `Text`, `Hidden`, `Look`, `ShaderPack`, `ChaseCamera` |
+| [3D scenes](rendering-3d.md) | `Camera`, `CameraPicture`, `Mesh`, `Light`, `Text`, `Hidden`, `Look`, `ShaderPack`, `ChaseCamera` |
 | [Realistic light](realistic-lighting.md) | `Material`, `Lighting3d`, `BouncedLight`, `ReflectionProbe` |
 | [2D scenes](rendering-2d.md) | `Sprite`, `FollowCamera` |
 | [Animation](animation.md) | `Animation`, `AnimationLayers`, `AnimationEvents`, `Animator`, `OnBone`, `MovesBone`, `RootMotion`, `Ragdoll`, `PropertyClips` |

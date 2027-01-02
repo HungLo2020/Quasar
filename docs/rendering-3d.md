@@ -90,7 +90,8 @@ For an orthographic view, use `Camera::orthographic(height)` or
 the number of world units between the top and bottom of the window.
 
 The window shows one camera: of those with `active` set, the one with the
-lowest `order`. Switch views by changing `active`. A scene without a camera is
+lowest `order`. Switch views by changing `active`. Cameras with a
+[`CameraPicture`](#cameras-that-draw-into-a-picture) are left out. A scene without a camera is
 drawn from a default position looking at the origin.
 
 `Camera::ray` turns a point in the window into a ray, for picking what is under
@@ -112,6 +113,75 @@ fn look_under_mouse(
 ```
 
 Cast the ray against colliders with [physics](physics.md).
+
+### Cameras that draw into a picture
+
+Security screens, mirrors, a map from above or a portrait in a menu show what another
+camera sees. Give that camera a `CameraPicture`, and name the picture where a file would
+be, with `camera:` before its name:
+
+```json
+[
+  {
+    "id": "gate_camera",
+    "components": {
+      "Transform": { "translation": [0, 4, 9] },
+      "Camera": {},
+      "CameraPicture": {
+        "name": "gate",
+        "size": [320, 180],
+        "refresh": { "kind": "times", "per_second": 10 }
+      }
+    }
+  },
+  {
+    "id": "screen",
+    "components": {
+      "Transform": { "translation": [3, 1.5, 0], "scale": [1.6, 0.9, 1] },
+      "Mesh": { "shape": "quad", "texture": "camera:gate", "color": [1, 1, 1, 1], "unlit": true }
+    }
+  }
+]
+```
+
+| Field | Default | |
+|---|---|---|
+| `name` | empty | What follows `camera:` where the picture is shown. Each camera needs its own |
+| `size` | `[512, 512]` | Width and height in pixels. They also give the picture its shape |
+| `refresh` | `always` | When it is drawn: `always` is every frame, `times` is `per_second`, and `asked` is once, then again after `draw_again()` |
+| `shadows` | `true` | Whether things cast shadows in it |
+| `without` | none | [Parts of the renderer](render-graph.md#how-a-frame-is-drawn) to leave out, such as `["particles", "water"]` |
+
+These show a picture: `texture` of a `Mesh` or material file, `glow_map` of a
+`Material`, `image` of a `Sprite`, and [pictures in the UI](game-ui.md). The other maps
+of a `Material`, tile sets and models can't. With `Lighting3d`, use a black mesh with
+`emissive` `[1, 1, 1]` and the picture as its `glow_map`, so that the screen gives off its own
+light. A rear-view mirror is a camera that looks back, shown on a `Sprite` with `flip_x`.
+
+A portrait that only changes with the equipment is drawn when you ask for it:
+
+```rust
+fn equipped(mut portraits: Query<&mut CameraPicture>) {
+    for mut portrait in &mut portraits {
+        portrait.draw_again();
+    }
+}
+```
+
+Each picture draws the scene once more, so small ones that are refreshed a few times a
+second cost the least. `shadows` off, a small `far` on the `Camera` and `without` save more.
+The [GPU times](profiling.md) list each as `camera NAME`. While the camera's
+`active` is off, the picture stays as it is.
+
+What a picture doesn't have:
+
+- It shows the level of the window's camera, and only terrain and blocks that are loaded
+  around that one. A `VoxelViewer` on the picture's camera loads blocks there too.
+- Ambient occlusion, reflections of the screen and temporal smoothing are left out, and
+  glass doesn't blur what is behind it.
+- A camera that sees its own screen shows the picture before it.
+
+The courtyard example has such a screen beside its gate.
 
 ### Third-person camera
 

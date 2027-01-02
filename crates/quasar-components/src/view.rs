@@ -1,4 +1,5 @@
 //! Which camera the player looks through ([`Viewpoint`]).
+use crate::camera_picture::CameraPicture;
 use crate::level::{InLevel, Levels, ViewedLevel};
 use crate::motion::DrawnTransforms;
 use crate::multiplayer::Elsewhere;
@@ -12,15 +13,18 @@ use quasar_math::Vec3;
 
 type Seeing<'a> = (Entity, &'a Camera, &'a GlobalTransform, &'a InLevel);
 
+/// Not those of others, or that draw into a picture.
+type ForWindow = (Without<Elsewhere>, Without<CameraPicture>);
+
 /// The cameras of whoever plays at this computer.
-pub(crate) type LocalCameras<'w, 's> = Query<'w, 's, Seeing<'static>, Without<Elsewhere>>;
+pub(crate) type LocalCameras<'w, 's> = Query<'w, 's, Seeing<'static>, ForWindow>;
 
 /// The camera the player looks through (a system parameter). What is drawn,
 /// heard and loaded around the player all ask it, so that they agree.
 ///
 /// It is the active one with the lowest [`Camera::order`], and of several the
 /// one with the lowest entity index, usually the oldest. Those of players at other computers
-/// ([`Elsewhere`]) don't count.
+/// ([`Elsewhere`]) don't count, nor do those that draw into a [`CameraPicture`].
 ///
 /// ```
 /// use quasar_components::view::Viewpoint;

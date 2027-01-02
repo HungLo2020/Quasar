@@ -206,7 +206,7 @@ fn a_games_own_drawing_shares_the_depth_and_runs_every_step() {
     let green = |p: &[u8]| p.chunks(4).filter(|p| p[1] > 200 && p[0] < 20).count();
     assert!(green(&picture) > 500, "{}", green(&picture));
     use Step::*;
-    let all = [Prepare, Solid, AfterSolid, AfterSeeThrough, Post];
+    let all = [Prepare, View, Solid, AfterSolid, AfterSeeThrough, Post];
     assert_eq!(*steps.lock().unwrap(), all);
     // Off, it is gone; without Quasar's own part only the game's is left.
     parts.set_enabled("cubes", false);

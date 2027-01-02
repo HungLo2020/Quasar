@@ -1,4 +1,5 @@
 //! What meshes are made of: reads [`Material`]s and their pictures.
+use super::cameras;
 use super::pictures::{Problems, read_image};
 use quasar_assets::model::{MipColor, ModelImage, ModelSampler};
 use quasar_assets::{AssetCache, AssetFiles};
@@ -56,6 +57,8 @@ pub(super) struct Materials {
     good_shaders: HashMap<String, (CompiledShader, u64)>,
     /// By [`shader_key`].
     shaded: HashMap<u64, Shaded>,
+    /// The pictures that cameras draw.
+    pub cameras: cameras::Shown,
     pub problems: Problems,
 }
 
@@ -116,6 +119,7 @@ impl Materials {
             shaders: AssetCache::default(),
             good_shaders: HashMap::new(),
             shaded: HashMap::new(),
+            cameras: Default::default(),
             problems: Problems::default(),
         }
     }
@@ -150,6 +154,12 @@ impl Materials {
 
     fn need(&mut self, gpu: &Gpu, surface: &mut SurfaceRenderState3D, path: &str, bumps: bool) {
         if path.is_empty() {
+            return;
+        }
+        if let Some(name) = cameras::name_of(path) {
+            if !self.cameras.contains_key(name) {
+                self.problems.keep(&cameras::missing(path));
+            }
             return;
         }
         let color = if bumps {
@@ -289,6 +299,9 @@ impl Materials {
     }
 
     fn picture(&self, path: &str, bumps: bool) -> Option<&TextureView> {
+        if let Some(name) = cameras::name_of(path) {
+            return self.cameras.get(name).map(|image| &image.view);
+        }
         let picture = self.pictures[usize::from(bumps)].peek(path)?;
         Some(picture.texture.view())
     }
