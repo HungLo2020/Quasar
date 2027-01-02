@@ -146,7 +146,7 @@ be, with `camera:` before its name:
 
 | Field | Default | |
 |---|---|---|
-| `name` | empty | What follows `camera:` where the picture is shown. Two cameras of one level can't share one: the older draws it, and the renderer reports a problem |
+| `name` | empty | What follows `camera:` where the picture is shown. If two cameras in one level share it, the lowest entity index draws it and the renderer reports a problem |
 | `size` | `[512, 512]` | Width and height in pixels, each from 1 to 8192, or less if the graphics card can't do that |
 | `refresh` | `always` | When it is drawn: `always` is every frame, `times` is about `per_second` times in a second of the game's time, and `asked` is once, then again after `draw_again()` |
 | `shadows` | `true` | Whether things cast shadows in it |
@@ -177,8 +177,10 @@ time, and again when its size changes, another camera takes over the name or you
 from another level. So a camera that starts switched off shows nothing. Each level can
 have its own camera with the same name; the one in the level on the screen counts.
 
-In the UI, a picture without a size of its own is as large as `size` says, and 64 by 64 while
-no camera draws it.
+In the UI, a picture without a size of its own uses `CameraPicture::pixels()` (the requested
+size clamped to 1–8192 each way), and 64 by 64 when no camera supplies that name. Headless
+layout cannot know a graphics device's smaller limit. If a device clamps the output further,
+set the UI display size explicitly when exact pixel dimensions or aspect matter.
 
 Each picture draws the scene once more, so small ones that are refreshed a few times a
 second cost the least; the engine doesn't limit them by itself. `shadows` off, a small `far`
