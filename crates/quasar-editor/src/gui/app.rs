@@ -475,8 +475,15 @@ impl Application for WorkbenchApp {
             folder != self.asset_folder && std::mem::take(&mut self.changed_elsewhere);
         if let Some(batch) = self.watcher.as_ref().map(|w| w.poll()) {
             let parent = |p: &str| p.rsplit_once('/').map_or("", |(parent, _)| parent) == folder;
-            let here = batch.paths.iter().any(|p| parent(p.as_str()));
-            changed |= here || !batch.errors.is_empty() || batch.dropped > 0;
+            // A renamed or deleted folder takes what it holds with it.
+            let holds = |p: &str| {
+                folder
+                    .strip_prefix(p)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            };
+            let mut paths = batch.paths.iter().map(|p| p.as_str());
+            let here = paths.any(|p| parent(p) || holds(p));
+            changed |= here || !batch.errors.is_empty() || batch.rescan;
             self.changed_elsewhere |= !changed && !batch.paths.is_empty();
         }
         self.asset_folder = folder;

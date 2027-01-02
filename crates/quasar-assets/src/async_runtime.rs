@@ -6,8 +6,10 @@
 //! and effective for queued work. No async executor or runtime is required.
 use crate::{
     AssetError, AssetErrorKind, AssetLoader, AssetPath, AssetServer, Handle, InvalidationReport,
+    server::parse_prefix,
 };
 use std::{
+    collections::HashSet,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
@@ -312,6 +314,17 @@ impl AsyncAssetServer {
         let (job, answer) = answered(move |server| server.invalidate(&worker_path, cascade));
         self.enqueue(job, &path)?;
         Ok(AsyncInvalidation { id, path, answer })
+    }
+    /// Queues [`AssetServer::invalidate_under`].
+    pub fn invalidate_under<P: AsRef<str>>(
+        &self,
+        paths: impl IntoIterator<Item = P>,
+    ) -> Result<AsyncTask<InvalidationReport>, AssetError> {
+        let folders = paths
+            .into_iter()
+            .map(|path| parse_prefix(path.as_ref()))
+            .collect::<Result<HashSet<_>, _>>()?;
+        self.run(move |server| server.drop_under(&folders))
     }
     /// Runs `job` with the server on the worker, after what was queued
     /// before: turn packs on or off ([`AssetServer::remount`]), list files,

@@ -162,7 +162,8 @@ fn load_dialogue() -> Result<(), AssetError> {
   exceed the budget. There is no limit until you set one.
 - A loader reads files next to its own with `read_relative`. They become dependencies of
   the asset, and `invalidate(path, true)` then also drops everything that depends on a
-  file.
+  file. That includes files a loader looked for and didn't find, so an optional file
+  counts as soon as it is there.
 - `LoadContext::copies` and `AssetServer::read_all` return every layer's copy of a file,
   for files that packs add to instead of replacing, such as translations.
 - `register_named` and `load_named` keep several configurations of one loader apart.
@@ -204,22 +205,39 @@ What a request changed is in `revision()` as soon as the request has its answer.
 
 ### Reloading changed files
 
-The `hot-reload` feature adds `AssetWatcher`, which reports files that changed. You
-decide which loader reads them again:
+The `hot-reload` feature adds `AssetWatcher`, which reports files and folders that changed.
+Hand them to the server, and load what you use again:
 
 <!-- sample: skip, needs the hot-reload feature of quasar-assets -->
 ```rust
 let watcher = AssetWatcher::new("assets", "")?;
 
 // Each frame:
-for path in watcher.poll().paths {
-    if path.as_str().starts_with("dialogue/") {
-        reloads.push(assets.reload::<DialogueLoader>(path.as_str(), true)?);
-    }
-}
+let batch = watcher.poll();
+let dropped = if batch.rescan {
+    assets.invalidate_under([""])? // the watcher's prefix: any file may have changed
+} else {
+    assets.invalidate_under(&batch.paths)?
+};
 ```
 
-Handles from before the reload keep the old value, so replace them with the new one.
+`invalidate_under` drops the cached assets that were made from these files, or from any
+file in these folders, with everything that depends on them. Its answer lists their paths.
+Loading an asset that wasn't dropped returns the same value at once, so you can also simply
+load everything you use again. Handles from before keep the old value, so replace them.
+
+- If a folder is renamed, deleted or moved in, often only the folder is reported. So don't
+  look only for the names of your files in `paths`.
+- `rescan` means that changes were missed, because there were too many at once or the system
+  reported an error. Never ignore it: drop everything under the watcher's prefix, list
+  folders again if you keep such lists, and try again what failed to load.
+- If the watched folder itself was moved or deleted, `rescan` is set too. Make a new
+  watcher when the folder is back.
+- On Windows the system library doesn't report when it had too many changes at once. After
+  replacing very many files there, call `invalidate_under` yourself.
+
+If you know the loader of a file, `assets.reload::<DialogueLoader>(path, true)` drops and
+loads it in one request.
 `watchers_for_server` watches every folder that a server has mounted, including those of
 packs.
 

@@ -169,6 +169,14 @@ struct CacheEntry {
     cost: usize,
     last_used: u64,
 }
+impl CacheEntry {
+    /// Every path this was made from or looked for: a change of any of them
+    /// can change it.
+    fn looked_at(&self) -> impl Iterator<Item = &AssetPath> {
+        let watched = self.watched.iter().map(|watched| &watched.path);
+        self.dependencies.iter().chain(watched)
+    }
+}
 
 /// Result of invalidating one path and optionally its dependents.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -766,8 +774,9 @@ impl AssetServer {
         Ok(true)
     }
     /// Invalidates cached values for a path and, optionally, every cached asset
-    /// that depends on it. Live handles remain valid but report an old
-    /// [`Handle::revision`]. Returns the deterministic affected-path set.
+    /// that depends on it, or whose loader looked for it in vain. Live handles
+    /// remain valid but report an old [`Handle::revision`]. Returns the
+    /// deterministic affected-path set.
     pub fn invalidate(
         &mut self,
         path: impl AsRef<str>,
@@ -776,12 +785,56 @@ impl AssetServer {
         let path = AssetPath::parse(path)?;
         Ok(self.drop_cached(vec![path], cascade))
     }
+    /// Invalidates what was made from files at `paths` or in folders there,
+    /// also from files that didn't exist then, with all that depends on it.
+    /// `""` is the folder with everything. Use it for changes on disk: if a
+    /// folder is renamed or deleted, often only the folder is reported.
+    ///
+    /// If nothing cached is affected, the report is empty and the revision
+    /// stays.
+    pub fn invalidate_under<P: AsRef<str>>(
+        &mut self,
+        paths: impl IntoIterator<Item = P>,
+    ) -> Result<InvalidationReport, AssetError> {
+        let folders = paths
+            .into_iter()
+            .map(|path| parse_prefix(path.as_ref()))
+            .collect::<Result<HashSet<_>, _>>()?;
+        Ok(self.drop_under(&folders))
+    }
+    /// [`invalidate_under`](Self::invalidate_under); `None` is everything.
+    pub(crate) fn drop_under(
+        &mut self,
+        folders: &HashSet<Option<AssetPath>>,
+    ) -> InvalidationReport {
+        let everything = folders.contains(&None);
+        let under = |path: &AssetPath| {
+            everything
+                || folders
+                    .iter()
+                    .flatten()
+                    .any(|folder| path.starts_with(folder))
+        };
+        let affected: HashSet<&AssetPath> = self
+            .cache
+            .iter()
+            .flat_map(|(key, entry)| entry.looked_at().chain([&key.path]))
+            .filter(|path| under(path))
+            .collect();
+        if affected.is_empty() {
+            return InvalidationReport {
+                paths: Vec::new(),
+                revision: self.revision,
+            };
+        }
+        let affected = affected.into_iter().cloned().collect();
+        self.drop_cached(affected, true)
+    }
     /// Drops the cached assets at `affected` and, with `cascade`, all that
     /// depend on them.
-    fn drop_cached(&mut self, mut affected: Vec<AssetPath>, cascade: bool) -> InvalidationReport {
-        affected.sort();
-        affected.dedup();
-        let first = affected.first().cloned();
+    fn drop_cached(&mut self, affected: Vec<AssetPath>, cascade: bool) -> InvalidationReport {
+        let mut affected: HashSet<AssetPath> = affected.into_iter().collect();
+        let first = affected.iter().min().cloned();
         if cascade {
             loop {
                 let dependents: Vec<AssetPath> = self
@@ -789,10 +842,7 @@ impl AssetServer {
                     .iter()
                     .filter(|(key, entry)| {
                         !affected.contains(&key.path)
-                            && entry
-                                .dependencies
-                                .iter()
-                                .any(|dependency| affected.contains(dependency))
+                            && entry.looked_at().any(|path| affected.contains(path))
                     })
                     .map(|(key, _)| key.path.clone())
                     .collect();
@@ -802,14 +852,11 @@ impl AssetServer {
                 affected.extend(dependents);
             }
         }
-        affected.sort();
-        affected.dedup();
         let revision = self.supersede(|key| affected.contains(&key.path));
         self.report_dropped(first.as_ref(), affected.len(), revision);
-        InvalidationReport {
-            paths: affected,
-            revision,
-        }
+        let mut paths: Vec<AssetPath> = affected.into_iter().collect();
+        paths.sort();
+        InvalidationReport { paths, revision }
     }
     #[cfg(feature = "diagnostics")]
     fn report_dropped(&self, first: Option<&AssetPath>, affected: usize, revision: u64) {
@@ -969,7 +1016,7 @@ impl AssetServer {
 const NOT_COVERED: &str = "no mount covers this path";
 
 /// A mount prefix or a folder: nothing means the root.
-fn parse_prefix(prefix: &str) -> Result<Option<AssetPath>, AssetError> {
+pub(crate) fn parse_prefix(prefix: &str) -> Result<Option<AssetPath>, AssetError> {
     if prefix.is_empty() {
         return Ok(None);
     }
