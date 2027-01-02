@@ -28,9 +28,12 @@ app.insert_resource(AssetRoot::folder("my-game/assets"));
 Paths in scenes and components are relative to this folder and use `/` on every system,
 such as `textures/moss.png`. They can't leave the folder with `..` or a link.
 
-Materials, tile maps, sprite sheets and other text files are checked once a
-second and read again when you save them. Pictures are read once, until the
-source changes or the game restarts.
+Materials, tile maps, sprite sheets and other text files are checked about once a
+second and read again when a change is detected. For disk files the stamp uses
+modification time and length (or an editor draft's version), not a content hash.
+Replacing a file while retaining both metadata fields can go undetected; reset
+the source or clear the affected cache when that matters. Pictures are read once,
+until the source changes or the game restarts.
 
 ## Shipping one packed file
 
@@ -115,8 +118,11 @@ fn show_quest(root: Res<AssetRoot>, mut quests: ResMut<Quests>) {
 }
 ```
 
-If the closure reads other files through `files`, a change to any of them makes the value
-again. For many large files, `AssetCache::lasting()` stops checking the ones it could read.
+If the closure reads other files through `files`, the cache checks their stamps too.
+The normal check happens at most once a second, rather than on every frame.
+For many large files, `AssetCache::lasting()` stops checking successful loads until
+the asset source or draft generation changes. This cache is owned by the caller;
+use `retain` or `clear` when paths are no longer needed. It has no automatic size budget.
 
 Files that take long to load can be read on another thread while
 [a scene loads](scenes.md). Register a function for their endings in the `Preloads`
@@ -164,8 +170,12 @@ fn load_dialogue() -> Result<(), AssetError> {
   the asset, and `invalidate(path, true)` then also drops everything that depends on a
   file. That includes files a loader looked for and didn't find, so an optional file
   counts as soon as it is there.
-- `LoadContext::copies` and `AssetServer::read_all` return every layer's copy of a file,
-  for files that packs add to instead of replacing, such as translations.
+- `LoadContext::copies` and `AssetServer::read_all` return the visible layers' copies
+  of a file, lowest first, for data that packs add to instead of replacing, such
+  as translations. A hidden copy is left out. An empty successful result means
+  there were no visible copies; a failed read returns an error for the entire
+  operation, not a partial list. The limited form bounds each copy, not their total.
+  Do not treat a read error as equivalent to an empty stack.
 - `register_named` and `load_named` keep several configurations of one loader apart.
 - To change a loader's settings, register it again. What it had loaded is dropped from the
   cache, with everything that depends on it, and the next `load` uses the new settings.
