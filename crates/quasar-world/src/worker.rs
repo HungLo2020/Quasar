@@ -330,6 +330,9 @@ struct State<S> {
     failed: BTreeMap<Key, Write>,
     sync_requested: u64,
     synced: u64,
+    /// The flushes that wait, by the sync they asked for, and what went wrong
+    /// since. Theirs alone, whoever takes the `errors`.
+    flushes: BTreeMap<u64, Option<String>>,
     errors: Vec<(String, Cell, StoreError)>,
     /// The cells those are about.
     told: BTreeSet<Key>,
@@ -396,6 +399,7 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
                 failed: BTreeMap::new(),
                 sync_requested: 0,
                 synced: 0,
+                flushes: BTreeMap::new(),
                 errors: Vec::new(),
                 told: BTreeSet::new(),
                 stats: WorkerStats::default(),
@@ -553,25 +557,34 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
     /// has synced ([`CellStore::sync`]). Writes that failed before are tried
     /// again first. Returns the first error of a write or sync since the last
     /// [`take_errors`](Self::take_errors), if any (the errors stay listed),
-    /// so after reading those, `Ok` means that everything is saved.
+    /// so after reading those, `Ok` means that everything is saved. That also
+    /// holds while other threads flush or take the errors.
     pub fn flush(&self) -> Result<(), String> {
+        let sync = self.start_flush();
+        self.end_flush(sync)
+    }
+
+    /// Asks for a sync after everything queued so far.
+    fn start_flush(&self) -> u64 {
         let mut state = self.lock();
         state.retry_failed();
         state.sync_requested += 1;
-        let target = state.sync_requested;
+        let sync = state.sync_requested;
+        let before = state.errors.first().map(|(l, c, e)| told(l, *c, e));
+        state.flushes.insert(sync, before);
+        drop(state);
         self.shared.work.notify_one();
-        while state.synced < target {
+        sync
+    }
+
+    fn end_flush(&self, sync: u64) -> Result<(), String> {
+        let mut state = self.lock();
+        while state.synced < sync {
             state = self.shared.done.wait(state).expect("store worker");
         }
-        match state.errors.first() {
-            // Of a sync, which is about no cell.
-            Some((level, _, error)) if level.is_empty() => Err(error.to_string()),
-            Some((level, cell, error)) => Err(format!("{level} {cell}: {error}")),
-            // Another thread took the error.
-            None => match state.failed.keys().next() {
-                Some((level, cell)) => Err(format!("{level} {cell}: could not be saved")),
-                None => Ok(()),
-            },
+        match state.flushes.remove(&sync).flatten() {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 
@@ -684,7 +697,23 @@ impl Write {
     }
 }
 
+/// An error as text. One of a sync is about no cell.
+fn told(level: &str, cell: Cell, error: &StoreError) -> String {
+    if level.is_empty() {
+        error.to_string()
+    } else {
+        format!("{level} {cell}: {error}")
+    }
+}
+
 impl<S> State<S> {
+    /// Tells the flushes that wait for a sync, up to this one.
+    fn tell_flushes(&mut self, upto: u64, level: &str, cell: Cell, error: &StoreError) {
+        for (_, first) in self.flushes.range_mut(self.synced + 1..=upto) {
+            first.get_or_insert_with(|| told(level, cell, error));
+        }
+    }
+
     /// The newest write of `key` is this one.
     fn queue_write(&mut self, key: Key, write: Write) {
         self.failed.remove(&key);
@@ -802,6 +831,7 @@ fn run<S: CellStore>(shared: &Shared<S>) {
                 if write.can_retry(&error) && !state.writes.contains_key(&key) {
                     state.failed.insert(key.clone(), write);
                 }
+                state.tell_flushes(u64::MAX, &key.0, key.1, &error);
                 if state.told.insert(key.clone()) {
                     state.errors.push((key.0, key.1, error));
                 }
@@ -820,6 +850,7 @@ fn run<S: CellStore>(shared: &Shared<S>) {
             let result = guarded(|| shared.write().sync());
             state = shared.state.lock().expect("store worker");
             if let Err(error) = result {
+                state.tell_flushes(target, "", Cell::default(), &error);
                 state.errors.push((String::new(), Cell::default(), error));
             }
             state.synced = target;
@@ -830,5 +861,117 @@ fn run<S: CellStore>(shared: &Shared<S>) {
             return;
         }
         state = shared.work.wait(state).expect("store worker");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::MemoryStore;
+    use std::sync::mpsc::{self, Receiver, Sender};
+
+    /// Each sync says that it began, and waits to be told how it ends.
+    struct Gate {
+        inner: MemoryStore,
+        full: bool,
+        began: Sender<()>,
+        ends: Mutex<Receiver<bool>>,
+    }
+
+    impl CellStore for Gate {
+        fn read(&self, level: &str, cell: Cell) -> Result<Option<Vec<u8>>, StoreError> {
+            self.inner.read(level, cell)
+        }
+        fn write(&mut self, level: &str, cell: Cell, bytes: &[u8]) -> Result<(), StoreError> {
+            match self.full {
+                true => Err(other("full".into())),
+                false => self.inner.write(level, cell, bytes),
+            }
+        }
+        fn delete(&mut self, level: &str, cell: Cell) -> Result<bool, StoreError> {
+            self.inner.delete(level, cell)
+        }
+        fn cells(&self, level: &str) -> Result<Vec<Cell>, StoreError> {
+            self.inner.cells(level)
+        }
+        fn sync(&mut self) -> Result<(), StoreError> {
+            self.began.send(()).unwrap();
+            match self.ends.lock().unwrap().recv() {
+                Ok(false) => Err(other("unplugged".into())),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    fn gate(full: bool) -> (StoreWorker<Gate>, Receiver<()>, Sender<bool>) {
+        let (began, has_begun) = mpsc::channel();
+        let (end, ends) = mpsc::channel();
+        let store = Gate {
+            inner: MemoryStore::default(),
+            full,
+            began,
+            ends: Mutex::new(ends),
+        };
+        (StoreWorker::new(store).unwrap(), has_begun, end)
+    }
+
+    /// Waits for an error and takes it, as another thread may at any time.
+    fn take(worker: &StoreWorker<Gate>) -> String {
+        loop {
+            if let [(level, cell, error)] = &worker.take_errors()[..] {
+                return told(level, *cell, error);
+            }
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_flush_knows_how_its_own_sync_went() {
+        let (worker, began, end) = gate(false);
+        let first = worker.start_flush();
+        began.recv().unwrap();
+        // These come too late for that sync, and share the next one.
+        let later = [worker.start_flush(), worker.start_flush()];
+        end.send(false).unwrap();
+        assert_eq!(take(&worker), "unplugged");
+        began.recv().unwrap();
+        let last = worker.start_flush();
+        end.send(true).unwrap();
+        began.recv().unwrap();
+        end.send(false).unwrap();
+        assert_eq!(take(&worker), "unplugged");
+        // In any order, and long after.
+        assert_eq!(worker.end_flush(last), Err("unplugged".into()));
+        assert_eq!(later.map(|sync| worker.end_flush(sync)), [Ok(()), Ok(())]);
+        assert_eq!(worker.end_flush(first), Err("unplugged".into()));
+        // It works again.
+        end.send(true).unwrap();
+        worker.flush().unwrap();
+        assert!(worker.lock().flushes.is_empty());
+        drop(end);
+    }
+
+    #[test]
+    fn a_flush_knows_about_failed_writes_that_others_heard_of() {
+        let (worker, began, end) = gate(true);
+        worker.save("l", Cell::default(), vec![1]);
+        let all = [worker.start_flush(), worker.start_flush()];
+        assert!(take(&worker).contains("full"));
+        began.recv().unwrap();
+        end.send(true).unwrap();
+        // One that is not kept, because it can never work.
+        worker.save_with("l", Cell::column(1, 1), || panic!("no bytes"));
+        let bad = worker.start_flush();
+        end.send(true).unwrap();
+        end.send(true).unwrap();
+        for sync in all {
+            assert!(worker.end_flush(sync).unwrap_err().contains("full"));
+        }
+        assert!(worker.end_flush(bad).unwrap_err().contains("no bytes"));
+        worker.take_errors();
+        worker.forget_failed();
+        end.send(true).unwrap();
+        worker.flush().unwrap();
+        drop(end);
     }
 }

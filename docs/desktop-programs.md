@@ -346,6 +346,37 @@ owner and symbolic links are kept. `SaveOptions` can keep a backup (`notes.txt~`
 and replace a file that is marked read-only. `save_file` does a single save without
 a `FileWatch`.
 
+### Large files in pieces
+
+`NewFile` takes contents that don't fit in memory, such as an export or a backup. The
+file appears under its name once it is complete, and a dropped one leaves nothing behind.
+`finish` replaces a file with that name. `finish_with` can keep it:
+
+<!-- sample:
+let folder = std::path::Path::new("backups"); let pieces: Vec<Vec<u8>> = vec![]; -->
+```rust
+use quasar_storage::{FinishError, FinishOptions, NewFile};
+use std::io::Write;
+
+let mut file = NewFile::create(&folder.join("monday.zip"))?;
+for piece in &pieces {
+    file.write_all(piece)?;
+}
+let options = FinishOptions { replace: false, durable: true };
+match file.finish_with(options) {
+    Ok(()) => {}
+    // The name is taken or the disk failed. `file` still has all its contents, so you
+    // can call `set_name` and finish it again.
+    Err(FinishError::NotPlaced { file, error }) => eprintln!("{error}: {file:?}"),
+    // It is there and whole. `left.sync()` tries the rest again.
+    Err(FinishError::NotDurable(left)) => eprintln!("{left}"),
+}
+```
+
+With `durable`, the name of the file is on the disk too before `finish_with` returns, so
+that a power cut can't take it away. Windows and some network drives can't promise that,
+and then you get `NotDurable`.
+
 ## Running other programs
 
 `Run` starts a program without blocking and gives you its output line by line:

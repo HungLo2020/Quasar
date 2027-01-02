@@ -175,7 +175,8 @@ worker.flush()?;
   fails.
 - `take_errors` says what went wrong since the last call. An error of the store's `sync`
   is about all of it and has an empty level name. `flush` returns the first error that
-  you haven't taken yet, also if it has worked since.
+  you haven't taken yet, also if it has worked since. An error during the `flush` itself
+  is always in its result, even if another thread takes it first.
 - `save_value` keeps the value too, so loading it back soon needs no decoding.
 - `prefetch` starts loading many cells. `read_now` reads on the calling thread and can
   be used from several threads at once.
