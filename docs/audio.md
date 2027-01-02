@@ -133,15 +133,26 @@ Sources:
 - `Clip` is decoded into memory and cheap to clone. Decode it once and play it
   as often as you like.
 - `StreamSource` decodes a compressed file on a background thread. WAV files
-  can't be streamed, and a stream doesn't know its length.
+  can't be streamed, and a stream doesn't know its length. A file-backed source
+  opens its path again at playback and on loops. Keep the source file's sample
+  rate and channel layout stable, or construct a new source after replacing it.
 - `ProceduralSource` is a trait for sounds you generate. It is called on the
   audio thread, so it must not block or allocate, and it has to produce samples
   at the mixer's rate. Pitch and speed don't apply to it.
 
 `play` returns a `VoiceHandle`, which tells you the status and position of that
-voice and is what `stop`, `seek` and the `set_voice_*` functions take. Engine
-calls never wait: they queue a command for the audio thread and return
-`AudioError::QueueFull` when the queue is full.
+voice and is what `stop`, `seek` and the `set_voice_*` functions take. The
+engine's ordinary control calls queue commands without waiting for the audio
+callback. They return `AudioError::QueueFull` when the queue is full, or
+`AudioError::DeviceLost` when the callback has stopped. Some preparation, such
+as creating a stream decoder, happens on the caller. Opening, reopening and
+dropping an engine can wait for the device thread.
+
+A successfully queued command is not confirmation that the mixer accepted it.
+For example, an asynchronous voice admission failure stops the returned handle
+and increments `EngineDiagnostics::command_errors`. A `Mixer` call, in contrast,
+returns the result of admission directly. Monitor the handle and diagnostics
+when it matters whether a sound actually started.
 
 `pitch` and `speed` both change the playback rate. There is no time-stretching
 that keeps the pitch. `PlaybackConfig::with_variation` applies a small random
@@ -153,10 +164,13 @@ A bus has a volume, a mute switch and an optional voice limit. Every voice
 plays on one; `BusId::MASTER` is the default. A `VoiceGroup` limits voices
 without a bus, for example to four sounds per creature.
 
-When a limit is reached, `PlaybackConfig::policy` decides: `Reject` returns
-`AudioError::VoiceLimit`, `StealOldest` stops the oldest voice, and
-`StealLowestPriority` (the default) stops the least important one if the new
-sound's `priority` is higher.
+When a limit is reached, `PlaybackConfig::policy` decides: `Reject` refuses
+admission with `AudioError::VoiceLimit`, `StealOldest` stops the oldest voice,
+and `StealLowestPriority` (the default) stops the least important one if the new
+sound's `priority` is higher. The engine handles this asynchronously as described
+above. Global, bus and group limits are currently checked in sequence; when
+setting overlapping limits, a later refusal can follow an earlier voice eviction.
+Do not rely on a rejected admission leaving all existing voices untouched.
 
 ### Rendering without a device
 
@@ -174,8 +188,9 @@ mixer.play_at(beep, PlaybackConfig::default(), 48_000)?; // one second in
 mixer.render_wav("beeps.wav", 96_000)?;
 ```
 
-The output is identical on every run as long as you use clips and procedural
-sources. Streams are decoded on another thread, so their timing can vary.
+Clips and deterministic procedural sources can produce repeatable output with
+the same mixer configuration and scheduling. Streams are decoded on another
+thread, so their timing can vary.
 
 `AudioEngine::silent` is an engine without a device that mixes in real time,
 for tests of code that expects one.
@@ -248,15 +263,22 @@ once a second:
 <!-- sample:
 use quasar_audio::{AudioEngine, EngineConfig};
 let mut engine = AudioEngine::open(None, EngineConfig::default())?;
-let last_default = AudioEngine::default_device(); -->
+let mut last_default = AudioEngine::default_device(); -->
 ```rust
-if engine.device_lost() || AudioEngine::default_device() != last_default {
+let current_default = AudioEngine::default_device();
+if engine.device_lost() || current_default != last_default {
     engine = engine.reopen()?;
-    // Create your buses again and restart the music.
+    last_default = current_default;
+    // Create your buses and group limits again, and restart the sounds.
 }
 ```
 
-`AudioEngine::devices` can be slow on ALSA, so don't call it every frame.
+`reopen` consumes the old engine even if opening a new device fails. It tries
+the original named device if one was requested, falling back to the default;
+if none was requested, it follows the default. Active handles are not carried
+across. For recovery after an error, keep the selected configuration and play
+state outside the engine and retry opening on a later check. Device queries can
+be slow on ALSA, so don't call them every frame.
 
 ### Saved settings
 
