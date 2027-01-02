@@ -631,7 +631,7 @@ impl GameViewport {
             if let Some(camera) = camera
                 && let Projection::Orthographic { height, .. } = camera.projection
             {
-                let [w, h] = picture.map_or([16, 9], |p| p.size.map(|s| s.max(1)));
+                let [w, h] = picture.map_or([16, 9], CameraPicture::pixels);
                 let size = [height * w as f32 / h as f32, height];
                 add(FlatKind::Camera, i32::MAX, around(&at, size), None);
             }

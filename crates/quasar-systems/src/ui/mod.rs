@@ -52,7 +52,7 @@ pub use quasar_components::ui::*;
 use crate::files::picture_size;
 use font::Measure;
 use quasar_assets::{AssetCache, AssetFiles};
-use quasar_components::{AssetRoot, CameraPicture, InLevel, ViewedLevel};
+use quasar_components::{AssetRoot, CameraPicture, InLevel, PictureCameras, ViewedLevel};
 use quasar_ui::{
     Edges, NodeId, PaintMask, PaintTransform, Rect, Ui, UiBindings, UiEvent, UiInputEvent, UiKey,
     UiValue, Vec2, Widget,
@@ -185,7 +185,7 @@ pub struct UiEntities<'w, 's> {
     changed: Any<'w, 's, ChangedPart>,
     moved: Any<'w, 's, (Moved, AnyPart)>,
     moved_above: Any<'w, 's, Moved>,
-    cameras: Query<'w, 's, &'static CameraPicture>,
+    cameras: PictureCameras<'w, 's>,
 }
 
 impl UiEntities<'_, '_> {
@@ -214,8 +214,8 @@ impl UiEntities<'_, '_> {
     /// The size of the picture that a camera draws for `image`.
     fn camera_size(&self, image: &str) -> Option<Vec2> {
         let name = image.strip_prefix(CameraPicture::PREFIX)?;
-        let found = self.cameras.iter().find(|c| c.name == name)?;
-        let [width, height] = found.size.map(|s| s as f32);
+        let found = self.cameras.find(name)?;
+        let [width, height] = found.picture.pixels().map(|s| s as f32);
         Some(Vec2::new(width, height))
     }
 

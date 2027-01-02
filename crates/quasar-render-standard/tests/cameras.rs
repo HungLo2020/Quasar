@@ -3,14 +3,16 @@
 use quasar_components::render::{Camera, Light, Mesh, Shape, Sprite, Text};
 use quasar_components::ui::{UiPicture, UiPlace};
 use quasar_components::{
-    AssetRoot, CameraPicture, Lighting3d, Material, ParticleEffect, Particles, PictureRefresh,
-    Projection, Sky, Transform,
+    AssetRoot, CameraPicture, InLevel, Level, Lighting3d, Material, ParticleEffect, Particles,
+    PictureRefresh, Projection, Sky, Transform, ViewedLevel,
 };
 use quasar_math::{IVec3, Quat, Vec3};
 use quasar_render_graph::runtime::{Extracted, LastFrame, RenderRequests, RenderSetup, Renderer};
-use quasar_render_standard::{StandardRenderPlugin, screenshot};
+use quasar_render_standard::{StandardPart, StandardParts, StandardRenderPlugin, screenshot};
 use quasar_runtime::prelude::*;
 use quasar_systems::voxel::{VoxelWorld, Voxels};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const SIZE: (u32, u32) = (320, 200);
@@ -405,5 +407,205 @@ fn meshes_materials_and_sprites_show_pictures() {
             unreachable!()
         };
         assert!(r > 240 && g < 20 && b < 20, "{x} {y}: {r} {g} {b}");
+    }
+}
+
+const EMPTY: [u8; 3] = [0; 3];
+
+fn other_camera(app: &mut App, active: bool, level: Option<Entity>, size: [u32; 2]) -> Entity {
+    let camera = Camera {
+        active,
+        ..camera(0)
+    };
+    let picture = CameraPicture {
+        size,
+        ..picture("back")
+    };
+    let back = Transform::from_xyz(0.0, 0.0, 18.0).looking_at(Vec3::Z * 20.0);
+    let mut entity = app.world_mut().spawn((camera, back, picture));
+    if let Some(level) = level {
+        entity.insert(ChildOf(level));
+    }
+    entity.id()
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_name_never_shows_what_another_camera_drew() {
+    let whole = [SIZE.0, SIZE.1];
+    for in_ui in [false, true] {
+        let (mut app, first, cube) = wall(picture("back"));
+        run(&mut app);
+        if in_ui {
+            cover(&mut app, "back");
+        }
+        // The UI shows what is behind an empty picture: the wall, which shows
+        // the same one.
+        assert_eq!(middle(&mut app), RED);
+        paint(&mut app, cube, GREEN_PAINT);
+        let on = |app: &mut App, e, on| {
+            app.world_mut().get_mut::<Camera>(e).unwrap().active = on;
+        };
+        on(&mut app, first, false);
+        for _ in 0..3 {
+            assert_eq!(middle(&mut app), RED, "the same one that is off");
+        }
+        // Another one in the next frame, which is off.
+        app.world_mut().despawn(first);
+        let second = other_camera(&mut app, false, None, whole);
+        for _ in 0..3 {
+            assert_eq!(middle(&mut app), EMPTY);
+        }
+        on(&mut app, second, true);
+        assert_eq!(middle(&mut app), GREEN);
+        on(&mut app, second, false);
+        paint(&mut app, cube, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(middle(&mut app), GREEN);
+        // In another size it starts over.
+        let mut now = (app.world_mut()).get_mut::<CameraPicture>(second).unwrap();
+        now.size = [64, 64];
+        assert_eq!(middle(&mut app), EMPTY);
+        // One that is on is there at once.
+        app.world_mut().despawn(second);
+        other_camera(&mut app, true, None, [64, 64]);
+        assert_eq!(middle(&mut app), RED);
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn each_level_has_its_own_picture_of_a_name() {
+    let (mut app, _, _) = wall(picture("back"));
+    let level = app.world_mut().spawn(Level::default()).id();
+    other_camera(&mut app, false, Some(level), [SIZE.0, SIZE.1]);
+    let w = app.world_mut();
+    let eye = Transform::from_xyz(0.0, 0.0, 3.0);
+    w.spawn((camera(0), eye, ChildOf(level)));
+    w.spawn((screen("camera:back"), Transform::default(), ChildOf(level)));
+    run(&mut app);
+    assert_eq!(middle(&mut app), RED);
+    let see = |app: &mut App, level| {
+        app.world_mut().resource_mut::<ViewedLevel>().instead = level;
+        middle(app)
+    };
+    assert_eq!(see(&mut app, Some(InLevel::new(level))), EMPTY);
+    assert_eq!(see(&mut app, None), RED);
+}
+
+/// Loads for as long as it is told to.
+struct Slow(Arc<AtomicBool>);
+
+impl StandardPart for Slow {
+    fn name(&self) -> &str {
+        "slow"
+    }
+    fn is_loading(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn only_what_is_in_a_picture_keeps_it_from_being_finished() {
+    let gpu = quasar_frame::Gpu::headless().unwrap();
+    let target = quasar_frame::OffscreenTarget::new(&gpu, SIZE.0, SIZE.1).unwrap();
+    for left_out in [false, true] {
+        let (mut app, back, _) = wall(CameraPicture {
+            refresh: PictureRefresh::Asked { times: 0 },
+            without: left_out.then(|| "slow".to_owned()).into_iter().collect(),
+            ..picture("back")
+        });
+        let slow = Arc::new(AtomicBool::new(true));
+        let part = slow.clone();
+        StandardParts::of(app.world_mut())
+            .add(0, "slow", move |_| Ok(Box::new(Slow(part.clone()))));
+        app.run_ticks(1);
+        let setup = app.world().resource::<RenderSetup>().clone();
+        let mut composer = setup.build(&gpu).unwrap();
+        // Whether the picture was drawn in this frame, and whether anything
+        // gets better.
+        let mut frame = |app: &mut App| {
+            let snapshot = extract(app);
+            let view = snapshot.view();
+            composer.render_offscreen(&gpu, &target, &view).unwrap();
+            let draws = composer.last_report().totals().draws;
+            (draws, composer.is_loading())
+        };
+        let (drawn, _) = frame(&mut app);
+        let on = |app: &mut App, on| {
+            app.world_mut().get_mut::<Camera>(back).unwrap().active = on;
+        };
+        // Off after its first time: nothing waits for it.
+        on(&mut app, false);
+        slow.store(false, Ordering::Relaxed);
+        for _ in 0..3 {
+            frame(&mut app);
+        }
+        let (rest, loading) = frame(&mut app);
+        assert!(rest < drawn && !loading, "{rest} {drawn} {loading}");
+        // On again: the time that it still needed.
+        slow.store(true, Ordering::Relaxed);
+        on(&mut app, true);
+        assert_eq!(frame(&mut app), (drawn, true));
+        // Then it is finished, unless it waits for what is in it.
+        for _ in 0..3 {
+            let due = if left_out { rest } else { drawn };
+            assert_eq!(frame(&mut app), (due, true));
+        }
+        slow.store(false, Ordering::Relaxed);
+        frame(&mut app);
+        assert_eq!(frame(&mut app), (rest, false));
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn the_ui_lets_go_of_pictures_it_does_not_show() {
+    let gpu = quasar_frame::Gpu::headless().unwrap();
+    let target = quasar_frame::OffscreenTarget::new(&gpu, SIZE.0, SIZE.1).unwrap();
+    let mut app = App::new();
+    app.add_plugins(StandardRenderPlugin::default());
+    app.world_mut().spawn(camera(0));
+    app.run_ticks(1);
+    let mut composer = app.world().resource::<RenderSetup>().build(&gpu).unwrap();
+    let mut frame = |app: &mut App| {
+        let snapshot = extract(app);
+        composer
+            .render_offscreen(&gpu, &target, &snapshot.view())
+            .unwrap();
+        gpu.wait().unwrap();
+        let report = gpu.device.generate_allocator_report();
+        report.map(|r| {
+            r.allocations
+                .iter()
+                .filter(|a| a.name.contains("camera picture"))
+                .count()
+        })
+    };
+    if frame(&mut app).is_none() {
+        eprintln!("this graphics driver doesn't tell what is allocated");
+        return;
+    }
+    for i in 0..6 {
+        let name = format!("portrait {i}");
+        let camera = app.world_mut().spawn((camera(0), picture(&name))).id();
+        let image = cover(&mut app, &name);
+        for _ in 0..3 {
+            assert_eq!(frame(&mut app), Some(1));
+        }
+        // Hidden for a moment.
+        let mut shown = app.world_mut().get_mut::<UiPicture>(image).unwrap();
+        let path = std::mem::take(&mut shown.image);
+        frame(&mut app);
+        app.world_mut().get_mut::<UiPicture>(image).unwrap().image = path;
+        assert_eq!(frame(&mut app), Some(1));
+        app.world_mut().despawn(camera);
+        // The UI goes first, last, or together with it.
+        if i % 3 == 0 {
+            frame(&mut app);
+        }
+        app.world_mut().despawn(image);
+        frame(&mut app);
+        assert_eq!(frame(&mut app), Some(0), "{name}");
     }
 }

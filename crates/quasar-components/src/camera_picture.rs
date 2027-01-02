@@ -25,13 +25,15 @@ use serde::{Deserialize, Serialize};
 ///
 /// The camera's `order` doesn't matter then, and what is further away than its
 /// `far` isn't drawn. While its `active` is off, the picture stays as it is.
+/// It is empty until the camera draws for the first time, and again when its
+/// size changes or another camera takes over the name.
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[require(Transform)]
 #[serde(default, deny_unknown_fields)]
 pub struct CameraPicture {
     /// What `camera:` is followed by where the picture is shown.
     pub name: String,
-    /// Its width and height in pixels.
+    /// Its width and height in pixels. What counts is [`Self::pixels`].
     pub size: [u32; 2],
     pub refresh: PictureRefresh,
     /// Whether things cast shadows in it. They cost the most in a small
@@ -57,6 +59,15 @@ impl Default for CameraPicture {
 impl CameraPicture {
     /// What a picture's name begins with where a file would be named.
     pub const PREFIX: &'static str = "camera:";
+
+    /// The most pixels it can be wide or high.
+    pub const MOST: u32 = 8192;
+
+    /// The size it is drawn in: [`Self::size`] with at least 1 and at most
+    /// [`Self::MOST`] each way.
+    pub fn pixels(&self) -> [u32; 2] {
+        self.size.map(|s| s.clamp(1, Self::MOST))
+    }
 
     /// Has it drawn once more, with [`PictureRefresh::Asked`].
     pub fn draw_again(&mut self) {

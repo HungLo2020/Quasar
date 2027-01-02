@@ -20,7 +20,7 @@ use quasar_systems::ui::{
 };
 use quasar_text::{AtlasConfig, GlyphCache, SharedLayout, TextEngine};
 use quasar_ui::PaintMatrix;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use vulkanic_gal::TextureView;
 
 /// The order [`UiFeature`] has in the standard renderer's composer: in front
@@ -98,6 +98,22 @@ fn whole(r: quasar_ui::Rect) -> Rect {
     Rect::new(r.x, r.y, r.width, r.height)
 }
 
+/// All pictures that `drawing` needs: shown, as masks and of letters.
+fn images(drawing: &UiDrawing) -> impl Iterator<Item = &str> {
+    let shapes = drawing.shapes.iter().flat_map(|item| {
+        let shown = match &item.shape {
+            UiShape::Picture { image, .. } => Some(&**image),
+            _ => None,
+        };
+        shown.into_iter().chain(item.mask.iter().map(|m| &*m.image))
+    });
+    let pages = match &drawing.font {
+        UiFont::Pictures(own) => &own.pages[..],
+        _ => &[],
+    };
+    shapes.chain(pages.iter().map(|page| &**page))
+}
+
 /// On whole pixels, so that edges are sharp.
 fn sharp(r: quasar_ui::Rect) -> Rect {
     let (x, y) = (r.x.round(), r.y.round());
@@ -168,6 +184,30 @@ impl UiFeature {
             let size = (view.texture().width(), view.texture().height());
             let image = (id, size.0 as f32, size.1 as f32);
             self.shown_cameras.insert(path.to_owned(), (view, image));
+        }
+        Ok(())
+    }
+
+    /// Lets go of the pictures of cameras that `drawing` doesn't show.
+    fn drop_cameras(&mut self, drawing: Option<&UiDrawing>) -> GraphicsResult<()> {
+        if self.shown_cameras.is_empty() {
+            return Ok(());
+        }
+        let used: HashSet<&str> = drawing.into_iter().flat_map(images).collect();
+        let mut gone = Vec::new();
+        self.shown_cameras.retain(|path, (_, (id, ..))| {
+            let is_used = used.contains(&**path);
+            if !is_used {
+                gone.push(*id);
+            }
+            is_used
+        });
+        if !gone.is_empty() {
+            // It was drawn with them.
+            self.shown = None;
+        }
+        for id in gone {
+            self.state.unregister_texture(&mut self.textures, id)?;
         }
         Ok(())
     }
@@ -498,21 +538,13 @@ impl RenderFeature for UiFeature {
             return Ok(FeatureStats::default());
         }
         self.problems.sweep();
-        let Some(drawing) = ctx.snapshot.get::<UiDrawing>() else {
+        let drawing = ctx.snapshot.get::<UiDrawing>();
+        self.drop_cameras(drawing)?;
+        let Some(drawing) = drawing else {
             return Ok(FeatureStats::default());
         };
-        for item in &drawing.shapes {
-            if let UiShape::Picture { image, .. } = &item.shape {
-                self.load_image(ctx.gpu, image)?;
-            }
-            if let Some(mask) = &item.mask {
-                self.load_image(ctx.gpu, &mask.image)?;
-            }
-        }
-        if let UiFont::Pictures(own) = &drawing.font {
-            for page in &own.pages {
-                self.load_image(ctx.gpu, page)?;
-            }
+        for image in images(drawing) {
+            self.load_image(ctx.gpu, image)?;
         }
         let Some(target) = ctx.target()? else {
             return Ok(FeatureStats::default());
@@ -536,6 +568,7 @@ impl RenderFeature for UiFeature {
     }
 
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        self.drop_cameras(None)?;
         self.shown = None;
         (self.atlas).release(&mut self.state, gpu, &mut self.textures)?;
         self.words = None;

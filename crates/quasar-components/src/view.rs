@@ -1,4 +1,5 @@
-//! Which camera the player looks through ([`Viewpoint`]).
+//! Which camera the player looks through ([`Viewpoint`]), and which draw into
+//! pictures ([`PictureCameras`]).
 use crate::camera_picture::CameraPicture;
 use crate::level::{InLevel, Levels, ViewedLevel};
 use crate::motion::DrawnTransforms;
@@ -94,6 +95,57 @@ impl Viewpoint<'_, '_> {
     /// picture.
     pub fn waits(&self) -> bool {
         self.preview.as_ref().is_some_and(|p| p.wait)
+    }
+}
+
+type Drawing<'a> = (
+    Entity,
+    &'a CameraPicture,
+    &'a Camera,
+    &'a GlobalTransform,
+    &'a InLevel,
+);
+
+/// The cameras whose [`CameraPicture`]s can be shown now (a system
+/// parameter). What draws the pictures and what has to know their size both
+/// ask it, so that they mean the same camera.
+///
+/// They are in the level that is seen, and not those of players at other
+/// computers ([`Elsewhere`]). Of several with one name the one with
+/// the lowest entity index counts, usually the oldest.
+#[derive(SystemParam)]
+pub struct PictureCameras<'w, 's> {
+    cameras: Query<'w, 's, Drawing<'static>, Without<Elsewhere>>,
+    viewed: Option<Res<'w, ViewedLevel>>,
+}
+
+/// What [`PictureCameras`] finds.
+#[derive(Clone, Copy, Debug)]
+pub struct PictureCamera<'a> {
+    pub entity: Entity,
+    pub picture: &'a CameraPicture,
+    pub camera: &'a Camera,
+    /// Where it was after the last tick.
+    pub place: GlobalTransform,
+}
+
+impl PictureCameras<'_, '_> {
+    /// All of them, in no particular order, and also those that share a name.
+    pub fn iter(&self) -> impl Iterator<Item = PictureCamera<'_>> {
+        let level = self.viewed.as_ref().map_or(InLevel::MAIN, |v| v.level());
+        let here = self.cameras.iter().filter(move |(.., l)| **l == level);
+        here.map(|(entity, picture, camera, place, _)| PictureCamera {
+            entity,
+            picture,
+            camera,
+            place: *place,
+        })
+    }
+
+    /// The one that draws `camera:name`.
+    pub fn find(&self, name: &str) -> Option<PictureCamera<'_>> {
+        let named = self.iter().filter(|c| c.picture.name == name);
+        named.min_by_key(|c| c.entity.index_u32())
     }
 }
 

@@ -50,7 +50,8 @@ impl CameraPictures {
     }
 
     /// The picture called `name`, in `Rgba8Unorm` and with its colors as they
-    /// look on a screen. It is another view after its size changed.
+    /// look on a screen. It is another view after its size changed
+    /// or another camera took over the name.
     pub fn get(&self, name: &str) -> Option<TextureView> {
         self.lock().get(name).map(|image| image.view.clone())
     }
@@ -63,6 +64,8 @@ struct Kept {
     drawn: Option<(f32, u32)>,
     /// Whether nothing was missing in it.
     is_whole: bool,
+    /// Whether its camera is on.
+    is_on: bool,
 }
 
 /// What pictures of one size are drawn on before they are finished.
@@ -149,18 +152,23 @@ impl Cameras {
                 self.problems.push(what);
                 continue;
             }
-            let [width, height] = item.picture.size.map(|s| s.clamp(1, most));
-            let same = old.get(name).filter(|i| i.size == (width, height));
-            let before = kept.remove(name).filter(|k| k.entity == item.entity);
-            let now = before.filter(|_| same.is_some()).unwrap_or(Kept {
-                entity: item.entity,
-                drawn: None,
-                is_whole: false,
-            });
-            let image = match same {
-                Some(image) => image.clone(),
-                None => picture(gpu, (width, height))?,
+            let [width, height] = item.picture.pixels().map(|s| s.min(most));
+            // What another camera drew is not this one's picture.
+            let same = (kept.remove(name).filter(|k| k.entity == item.entity))
+                .zip(old.get(name).filter(|i| i.size == (width, height)));
+            let (mut now, image) = match same {
+                Some((now, image)) => (now, image.clone()),
+                None => {
+                    let now = Kept {
+                        entity: item.entity,
+                        drawn: None,
+                        is_whole: false,
+                        is_on: true,
+                    };
+                    (now, picture(gpu, (width, height))?)
+                }
             };
+            now.is_on = item.camera.camera.active;
             shown.insert(name.clone(), image);
             self.kept.insert(name.clone(), now);
         }
@@ -223,7 +231,7 @@ impl Cameras {
     }
 
     /// Turns what was drawn for `shot` into its picture. `loading` is whether
-    /// something was missing.
+    /// something that is in it was missing.
     pub fn finish(
         &mut self,
         gpu: &Gpu,
@@ -259,8 +267,9 @@ impl Cameras {
 
     /// Whether a picture still gets better.
     pub fn is_loading(&self) -> bool {
-        // One that isn't drawn because its camera is off stays as it is.
-        self.kept.values().any(|k| k.drawn.is_some() && !k.is_whole)
+        // One whose camera is off stays as it is.
+        let mut on = self.kept.values().filter(|k| k.is_on);
+        on.any(|k| k.drawn.is_some() && !k.is_whole)
     }
 
     pub fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
@@ -294,6 +303,7 @@ mod tests {
             entity: item.entity,
             drawn: None,
             is_whole: false,
+            is_on: true,
         };
         assert!(is_due(&item, &kept, 5.0));
         kept.drawn = Some((5.0, 0));

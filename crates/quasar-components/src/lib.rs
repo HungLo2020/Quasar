@@ -166,7 +166,7 @@ pub use terrain::{Foliage, FoliageQuality, LoosePlant, Terrain};
 pub use tilemap::{TileMap, TileViewer, TileWorld};
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
 pub use vehicle::{ChaseCamera, Vehicle, VehicleState, Wheel, WheelState};
-pub use view::Viewpoint;
+pub use view::{PictureCameras, Viewpoint};
 pub use voxel::{VoxelViewer, VoxelWorld};
 pub use water::{Water, WaterQuality};
 

@@ -31,8 +31,8 @@ use quasar_components::render::{
     AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Sprite, Text,
 };
 use quasar_components::{
-    BouncedLight, CameraPicture, DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material,
-    MotionSystems, OutOfSight, Preloads, ReflectionProbe, SmoothMotion, ViewedLevel, Viewpoint,
+    BouncedLight, DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material, MotionSystems,
+    OutOfSight, PictureCameras, Preloads, ReflectionProbe, SmoothMotion, ViewedLevel, Viewpoint,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -240,15 +240,6 @@ type MeshParts = (
     Option<Ref<'static, Material>>,
 );
 
-/// What a camera draws a picture from.
-type PictureParts = (
-    Entity,
-    &'static CameraPicture,
-    &'static Camera,
-    &'static GlobalTransform,
-    &'static InLevel,
-);
-
 /// Not what is hidden, or what only others see.
 type Shown = (
     Without<OutOfSight>,
@@ -270,7 +261,7 @@ pub fn extract_standard(
     bounced: Query<(Entity, &BouncedLight, &GlobalTransform, &InLevel)>,
     (probes, pictures): (
         Query<(Entity, &ReflectionProbe, &GlobalTransform, &InLevel)>,
-        Query<PictureParts, Without<Elsewhere>>,
+        PictureCameras,
     ),
     (root, clock): (Res<AssetRoot>, Res<quasar_runtime::Clock>),
     mut sheets: ResMut<SpriteSheets>,
@@ -320,13 +311,12 @@ pub fn extract_standard(
         }),
         pictures: pictures
             .iter()
-            .filter(|(.., level)| here(level))
-            .map(|(e, picture, camera, g, _)| PictureItem {
-                entity: e,
-                picture: picture.clone(),
+            .map(|c| PictureItem {
+                entity: c.entity,
+                picture: c.picture.clone(),
                 camera: CameraItem {
-                    camera: *camera,
-                    world: matrix(&at(e, g)),
+                    camera: *c.camera,
+                    world: matrix(&at(c.entity, &c.place)),
                 },
             })
             .collect(),
@@ -394,7 +384,8 @@ pub fn extract_standard(
     };
     // Query order is archetype order; draw in a stable order.
     frame.probes.sort_by_key(|p| p.entity);
-    frame.pictures.sort_by_key(|p| p.entity);
+    // The first of a name counts, as in `PictureCameras::find`.
+    frame.pictures.sort_by_key(|p| p.entity.index_u32());
     frame.meshes.sort_by(|a, b| order(&a.world, &b.world));
     frame.sprites.sort_by(|a, b| order(&a.world, &b.world));
     frame.texts.sort_by(|a, b| order(&a.world, &b.world));

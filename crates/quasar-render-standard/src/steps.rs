@@ -945,6 +945,9 @@ impl RenderFeature for StandardFeature {
                 .filter(|(part, _)| !shot.without.iter().any(|name| name == part.name()))
                 .map(|(part, nested)| (&mut **part, nested.is_some()))
                 .collect();
+            // Only what is in the picture can be missing in it: before it is
+            // drawn, or once it was looked at from there.
+            let before = parts.iter().any(|(p, _)| p.is_loading());
             for (part, _) in &mut parts {
                 part.draw(Step::View, shot!(None, &[]))?;
             }
@@ -995,7 +998,8 @@ impl RenderFeature for StandardFeature {
                 part.draw(Step::Post, shot!(shadows, &[]))?;
             }
             let frame = frame.expect("its cameras are in it");
-            let work = (self.cameras).finish(gpu, ctx.snapshot, frame, shot, loading)?;
+            let missing = before || parts.iter().any(|(p, _)| p.is_loading());
+            let work = (self.cameras).finish(gpu, ctx.snapshot, frame, shot, missing)?;
             commands.extend(work);
             steps.end(start, &mut commands, format_args!("camera {}", shot.name));
         }

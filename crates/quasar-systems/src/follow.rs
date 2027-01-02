@@ -57,7 +57,7 @@ fn follow(world: &mut World) {
         .iter(world)
         .map(|(e, f, c, above, level, before)| {
             let level = level.copied().unwrap_or_default();
-            let lens = c.map(|(c, p)| (c.projection, p.map(|p| p.size)));
+            let lens = c.map(|(c, p)| (c.projection, p.map(CameraPicture::pixels)));
             (e, *f, lens, above.parent(), level, before.copied())
         })
         .collect();

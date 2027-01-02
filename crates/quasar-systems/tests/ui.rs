@@ -1,6 +1,6 @@
 //! The UI components in a running app, used with the mouse and keyboard the
 //! way a player, a script or an AI does.
-use quasar_components::{AssetRoot, Camera, CameraPicture, InLevel, Level, ViewedLevel};
+use quasar_components::{AssetRoot, Camera, CameraPicture, Elsewhere, InLevel, Level, ViewedLevel};
 use quasar_input::{
     Binding, Bindings, Button, GamepadAxis, GamepadButton, InputEvent, InputState, Key, MouseButton,
 };
@@ -1089,4 +1089,44 @@ fn a_picture_from_a_camera_is_as_large_as_the_camera_makes_it() {
     assert_eq!(rect(&mut app, shown), Rect::new(0.0, 0.0, 300.0, 50.0));
     let screen = app.world().resource::<UiScreen>();
     assert_eq!(screen.problems().count(), 0);
+}
+
+#[test]
+fn a_picture_is_as_large_as_that_of_the_camera_that_is_shown() {
+    let mut app = app();
+    let w = app.world_mut();
+    let sized = |size| CameraPicture {
+        name: "preview".into(),
+        size,
+        ..CameraPicture::default()
+    };
+    let other = w.spawn(Level::default()).id();
+    // Older ones that don't draw it: another player's, one without a camera and
+    // one in another level.
+    w.spawn((Camera::default(), sized([10, 10]), Elsewhere));
+    w.spawn(sized([20, 20]));
+    w.init_resource::<ViewedLevel>();
+    w.spawn((Camera::default(), sized([30, 30]), InLevel::new(other)));
+    let shown = UiPicture::new("camera:preview");
+    let shown = w.spawn((shown, UiPlace::default())).id();
+    assert_eq!(rect(&mut app, shown).width, 64.0, "nothing draws it yet");
+    let w = app.world_mut();
+    let first = w.spawn((Camera::default(), sized([200, 100]))).id();
+    let second = w.spawn((Camera::default(), sized([300, 50]))).id();
+    let size = |app: &mut App| {
+        let r = rect(app, shown);
+        [r.width, r.height]
+    };
+    assert_eq!(size(&mut app), [200.0, 100.0], "the first of two");
+    app.world_mut().despawn(first);
+    assert_eq!(size(&mut app), [300.0, 50.0]);
+    let mut view = app.world_mut().resource_mut::<ViewedLevel>();
+    view.instead = Some(InLevel::new(other));
+    assert_eq!(size(&mut app), [30.0, 30.0], "the level that is seen");
+    app.world_mut().resource_mut::<ViewedLevel>().instead = None;
+    assert_eq!(size(&mut app), [300.0, 50.0]);
+    let mut picture = app.world_mut().get_mut::<CameraPicture>(second).unwrap();
+    picture.size = [0, u32::MAX];
+    let most = CameraPicture::MOST as f32;
+    assert_eq!(size(&mut app), [1.0, most]);
 }
