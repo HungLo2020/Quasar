@@ -194,7 +194,8 @@ world.step_fixed();
 ## Multiplayer and saves
 
 In [multiplayer](multiplayer.md) the host simulates vehicles. Send a player's
-controls to it with `add_player_input` and set the `Vehicle` from them.
+controls to it with `add_player_input` and set the `Vehicle` from them. Put
+[`LeastDelay`](multiplayer.md#vehicles-without-delay) on the one that the player drives.
 
 [Saves](whole-games.md) keep vehicles that have `Persistent`. A character that
 was seated stands next to the vehicle after loading.

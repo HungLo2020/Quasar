@@ -229,6 +229,30 @@ A player who steps off a fast ship lands a little further along on the host, bec
 ship moved on before the host heard of the step. Their position is then corrected over about
 half a second.
 
+### Vehicles without delay
+
+The host simulates vehicles, so everyone else sees them slightly in the past. In the one
+you steer yourself, that feels like slow controls. Give your copy of it `LeastDelay` while
+you steer, and it is shown as soon as its news arrive:
+
+<!-- sample:
+let mut world = World::new(); let (ship, docked) = (Entity::PLACEHOLDER, Entity::PLACEHOLDER);
+let mut commands = world.commands(); -->
+```rust
+commands.entity(ship).insert(LeastDelay);
+// Joined with a Tie, so it has to be shown at the same moment.
+commands.entity(docked).insert(LeastDelay);
+```
+
+Everything below it in the hierarchy, such as wheels and turrets, comes along. Other
+things that touch it need the component too: trailers, docked ships and other players on
+board. Remove it when the player lets go. Both changes take about ten ticks and don't show.
+
+The time that the connection takes stays, and after a packet that is later than all
+others of the last second the vehicle may stop for a moment. For a small vehicle, you can
+set its `Owner` instead: then the player's computer moves it at once, and the host corrects
+it.
+
 ## Shots
 
 Players see others slightly in the past. To test a shot against what the shooter

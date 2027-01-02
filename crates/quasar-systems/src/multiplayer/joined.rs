@@ -7,7 +7,7 @@ use crate::saves::record::Placer;
 use crate::scenes::Scenes;
 use quasar_components::level::level_name;
 use quasar_components::multiplayer::{
-    EachPlayer, Elsewhere, Mine, Owner, PlayerId, Replica, Shared,
+    EachPlayer, Elsewhere, LeastDelay, Mine, Owner, PlayerId, Replica, Shared,
 };
 use quasar_components::{Resting, Transform};
 use quasar_core::{FxHashMap, FxHashSet};
@@ -515,13 +515,21 @@ impl Joined {
     /// Before a tick: the others go on their way.
     pub fn follow(&mut self, world: &mut World) {
         self.tick += 1;
-        let Some(now) = self.clock.tick() else {
+        if self.clock.tick().is_none() {
             return;
-        };
+        }
+        let mut first = world.query_filtered::<Entity, (With<LeastDelay>, Allow<Resting>)>();
+        let mut stack: Vec<Entity> = first.iter(world).collect();
+        let mut soonest = FxHashSet::default();
+        while let Some(entity) = stack.pop() {
+            if soonest.insert(entity) {
+                stack.extend(world.get::<Children>(entity).into_iter().flatten());
+            }
+        }
         let mut all = world.query_filtered::<(Entity, &mut Following), Allow<Resting>>();
         let places: Vec<(Entity, Followed)> = all
             .iter_mut(world)
-            .filter_map(|(e, mut f)| Some((e, f.0.at(now)?)))
+            .filter_map(|(e, mut f)| Some((e, f.0.now(&self.clock, soonest.contains(&e))?)))
             .collect();
         for (entity, at) in places {
             let turned = Transform {

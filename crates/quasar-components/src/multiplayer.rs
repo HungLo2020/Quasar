@@ -85,6 +85,33 @@ impl Default for EachPlayer {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Replica;
 
+/// Shows a copy as soon as its news arrive, with everything below it: for the
+/// car, ship or turret that the player at this computer steers.
+///
+/// Copies are shown late enough that a bad connection doesn't show, which is
+/// right for what others steer and feels slow in what you steer yourself. Put
+/// this on the [`Replica`] when the player takes the wheel, and take it off
+/// when they leave. It catches up or falls back over some ticks:
+///
+/// ```
+/// # use quasar_components::multiplayer::LeastDelay;
+/// # use quasar_ecs::prelude::*;
+/// # fn take_the_wheel(mut commands: Commands, ship: Entity) {
+/// commands.entity(ship).insert(LeastDelay);
+/// // Later:
+/// commands.entity(ship).remove::<LeastDelay>();
+/// # }
+/// ```
+///
+/// What is joined to it without being below it, such as a trailer or a ship
+/// that docked, and other players who ride along need it too. Otherwise they
+/// are shown where they were a moment before.
+///
+/// Each computer sets it for itself. It isn't sent or saved, and does nothing
+/// for what isn't a copy.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeastDelay;
+
 /// It belongs to a player at another computer: a [`Camera`](crate::Camera)
 /// here is not what this one looks through. Set by the engine on the
 /// entities of others and everything below them.

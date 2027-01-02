@@ -227,9 +227,9 @@ pub mod prelude {
     };
     #[cfg(feature = "multiplayer")]
     pub use quasar_systems::multiplayer::{
-        Ask, Asked, EachPlayer, Elsewhere, Mine, Multiplayer, MultiplayerAppExt, MultiplayerEnded,
-        MultiplayerPlugin, MultiplayerSettings, MultiplayerSystems, Owner, PlayerId, PlayerJoined,
-        PlayerLeft, Remembered, Replica, Shared, Tell, decides,
+        Ask, Asked, EachPlayer, Elsewhere, LeastDelay, Mine, Multiplayer, MultiplayerAppExt,
+        MultiplayerEnded, MultiplayerPlugin, MultiplayerSettings, MultiplayerSystems, Owner,
+        PlayerId, PlayerJoined, PlayerLeft, Remembered, Replica, Shared, Tell, decides,
     };
     #[cfg(all(
         feature = "navigation",

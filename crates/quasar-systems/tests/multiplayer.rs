@@ -1371,6 +1371,96 @@ fn bodies_are_moved_by_the_host_only() {
     );
 }
 
+/// Moves the ship and what docked by 0.5 a tick, and turns the turret.
+fn cruise(mut all: Query<(&SceneId, &mut Transform)>) {
+    for (id, mut at) in &mut all {
+        match &*id.0 {
+            "ship" | "docked" => at.translation.x += 0.5,
+            "turret" => at.translation.y += 0.01,
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn what_we_steer_is_shown_sooner_with_all_that_hangs_on_it() {
+    let scene = || {
+        Scene::builder("sea")
+            .node("ship", |n| {
+                n.component("Transform", at(0.0, 0.0, 0.0))
+                    .component("Shared", json!({}))
+            })
+            .node("turret", |n| {
+                n.parent("ship").component("Transform", at(0.0, 0.0, 0.0))
+            })
+            .node("docked", |n| {
+                n.component("Transform", at(0.0, 0.0, 9.0))
+                    .component("Shared", json!({}))
+            })
+            .node("player", |n| {
+                n.component("Transform", at(0.0, 0.0, 0.0))
+                    .component("EachPlayer", json!({}))
+            })
+            .build()
+    };
+    let make = || {
+        let mut app = game();
+        let mut scenes = app.world_mut().resource_mut::<Scenes>();
+        scenes.define("sea", scene());
+        app
+    };
+    for (line, gain) in [(LinkConditions::default(), 1.4), (BAD, 1.0)] {
+        let mut host = open(make(), "sea");
+        host.add_systems(FixedTick, cruise);
+        let mut party = Party::new(line, host);
+        let ann = party.join("ann", make());
+        party.arrive();
+        party.run(200);
+        // How many ticks the ship is behind the host's.
+        let look = |party: &mut Party| {
+            let place = |world: &mut World, id: &str| {
+                let node = node(world, id).unwrap();
+                world.get::<Transform>(node).unwrap().translation
+            };
+            let there = place(party.world(0), "ship").x;
+            let world = party.world(ann);
+            let ship = place(world, "ship").x;
+            let parts = [place(world, "docked").x, place(world, "turret").y * 50.0];
+            ((there - ship) / 0.5, ship, parts)
+        };
+        let mut lags = Vec::new();
+        let (_, mut before, [_, turret]) = look(&mut party);
+        let apart = before - turret;
+        for i in 0..300 {
+            if i == 100 || i == 200 {
+                for id in ["ship", "docked"] {
+                    let world = party.world(ann);
+                    let e = node(world, id).unwrap();
+                    if i == 100 {
+                        world.entity_mut(e).insert(LeastDelay);
+                    } else {
+                        world.entity_mut(e).remove::<LeastDelay>();
+                    }
+                }
+            }
+            party.run(1);
+            let (lag, ship, [docked, turret]) = look(&mut party);
+            assert_eq!(ship, docked, "they stay together");
+            assert!(i < 100 || ship > before, "{i}: it stops");
+            assert!(ship - before < 0.5 * 1.5, "{i}: {before} to {ship}");
+            assert!((ship - turret - apart).abs() < 0.1, "{i}: {ship} {turret}");
+            before = ship;
+            lags.push(lag);
+        }
+        let mean = |r: std::ops::Range<usize>| lags[r.clone()].iter().sum::<f32>() / r.len() as f32;
+        let (usual, soon, after) = (mean(50..100), mean(150..200), mean(250..300));
+        assert!(
+            usual - soon > gain && after - soon > gain,
+            "{usual} {soon} {after}"
+        );
+    }
+}
+
 #[test]
 fn everyone_digs_in_the_same_ground() {
     let folder = tempfile::tempdir().unwrap();

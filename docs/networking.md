@@ -187,7 +187,7 @@ the unreliable channel.
 | `Known` | Server | Per player: which objects are near enough to know about. `look` returns the new ones, nearest first, and the ones to forget |
 | `Moves` | Server | The positions for one tick. `Moves::is_due` says which objects to include, `write` makes packets that fit |
 | `HostClock` | Client | Which server tick to show. It stays slightly in the past, so that late and lost packets don't show |
-| `Following` | Client | Per object: its recent positions, interpolated |
+| `Following` | Client | Per object: its recent positions, interpolated. `now` can also show one as soon as its news arrive, for a vehicle that the player steers |
 
 On the client:
 
@@ -212,11 +212,11 @@ if let Some(moves) = Moves::read(&packet) {
 }
 
 // Once per tick:
-if let Some(now) = clock.tick() {
-    for (id, object) in &mut objects {
-        if let Some(at) = object.at(now) {
-            println!("draw {id} at {}", at.place);
-        }
+clock.tick();
+for (id, object) in &mut objects {
+    let steered = *id == 7;
+    if let Some(at) = object.now(&clock, steered) {
+        println!("draw {id} at {}", at.place);
     }
 }
 ```

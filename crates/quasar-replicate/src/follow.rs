@@ -17,12 +17,24 @@ pub struct HostClock {
     /// Ticks from one piece of news to the next.
     period: f64,
     shown: Option<f64>,
+    /// How late something has to be shown to have had news all the time, in
+    /// each of the last tens of ticks, newest first.
+    late: [Option<f64>; 6],
+    /// When the newest news came, in our ticks.
+    heard: f64,
+    soonest: Option<f64>,
 }
+
+/// How many ticks one takes at least to change how late something is shown.
+const CHANGES: f64 = 10.0;
+/// How much faster or slower it may look meanwhile.
+const HURRY: f64 = 0.3;
 
 impl HostClock {
     /// News of the host's `tick` arrived.
     pub fn hear(&mut self, tick: u32) {
         let ahead = f64::from(tick) - self.local;
+        self.note_late(tick);
         let Some(newest) = self.newest else {
             self.newest = Some(tick);
             self.ahead = ahead;
@@ -42,6 +54,29 @@ impl HostClock {
         self.jitter += (off.abs() - self.jitter) * 0.1;
     }
 
+    fn note_late(&mut self, tick: u32) {
+        let since = match self.newest {
+            // Another packet of the same tick, which may have taken longer.
+            Some(newest) if tick == newest => 1.0,
+            Some(newest) if tick < newest => return,
+            Some(newest) => f64::from(tick - newest),
+            None => 1.0,
+        };
+        // Nobody waits for a host that says nothing for so long.
+        let since = if since > STILL { 1.0 } else { since };
+        self.heard = self.local;
+        // It is first used in our next tick. Until the one before that, the
+        // news before it had to do.
+        let late = self.local + 1.0 - f64::from(tick) + since - 1.0;
+        self.late[0] = Some(self.late[0].map_or(late, |most| most.max(late)));
+    }
+
+    /// The host's tick that is shown now of what can't wait, see
+    /// [`Following::now`]. Not a whole number.
+    pub fn soonest(&self) -> Option<f64> {
+        self.soonest
+    }
+
     /// The host's tick that is shown now. Not a whole number.
     pub fn shown(&self) -> Option<f64> {
         self.shown
@@ -52,16 +87,34 @@ impl HostClock {
         self.local += 1.0;
         self.newest?;
         let late = 1.5 * self.period + 2.0 * self.jitter + 1.0;
-        let wanted = self.local + self.ahead - late;
-        let shown = match self.shown.map(|s| s + 1.0) {
-            // Nobody sees a clock that is a little fast or slow.
-            Some(next) if (wanted - next).abs() < 30.0 => {
-                next + ((wanted - next) * 0.05).clamp(-0.5, 0.5)
-            }
-            _ => wanted,
+        self.shown = Some(towards(self.shown, self.local + self.ahead - late));
+        self.soonest = match self.late.iter().flatten().copied().reduce(f64::max) {
+            Some(late) => Some(towards(self.soonest, self.local - late)),
+            None => self.soonest.map(|soonest| soonest + 1.0),
         };
-        self.shown = Some(shown);
+        // Without news things stop. If the clock went on, they would jump
+        // with the next ones.
+        if let (Some(soonest), Some(newest)) = (&mut self.soonest, self.newest)
+            && self.local - self.heard <= STILL
+        {
+            *soonest = soonest.min(f64::from(newest));
+        }
+        if self.local % 10.0 == 0.0 {
+            self.late.rotate_right(1);
+            self.late[0] = None;
+        }
         self.shown
+    }
+}
+
+/// A tick later than `shown`, and a little nearer to where it should be.
+fn towards(shown: Option<f64>, wanted: f64) -> f64 {
+    match shown.map(|s| s + 1.0) {
+        // Nobody sees a clock that is a little fast or slow.
+        Some(next) if (wanted - next).abs() < 30.0 => {
+            next + ((wanted - next) * 0.05).clamp(-0.5, 0.5)
+        }
+        _ => wanted,
     }
 }
 
@@ -79,6 +132,8 @@ struct Seen {
 pub struct Following {
     seen: VecDeque<Seen>,
     jumps: Option<u8>,
+    /// From 0, as [`HostClock::shown`], to 1, as [`HostClock::soonest`].
+    soon: Option<f64>,
 }
 
 /// Where it is at some moment.
@@ -136,6 +191,29 @@ impl Following {
         if self.seen.len() > 64 {
             self.seen.pop_front();
         }
+    }
+
+    /// Where it is now by this clock, which is read once in each of our
+    /// ticks. `None` before the first news.
+    ///
+    /// Others are shown late enough that bad lines don't show. With `soonest`
+    /// it is shown as soon as its news come: for what our player steers, where
+    /// every moment is felt. It may then stop for a moment when news take
+    /// longer than any did in the last 60 ticks. A change of `soonest` lets it
+    /// catch up or fall back over some ticks, without a jump. Use the same for
+    /// things that touch.
+    pub fn now(&mut self, clock: &HostClock, soonest: bool) -> Option<Followed> {
+        let (usual, soon) = (clock.shown()?, clock.soonest()?);
+        let wanted = f64::from(u8::from(soonest));
+        let part = match self.soon {
+            Some(part) => {
+                let most = (HURRY / (soon - usual).abs()).min(1.0 / CHANGES);
+                part + (wanted - part).clamp(-most, most)
+            }
+            None => wanted,
+        };
+        self.soon = Some(part);
+        self.at(usual + (soon - usual) * part)
     }
 
     /// Where it is at the host's tick `now`. `None` before the first news.
@@ -199,6 +277,76 @@ mod tests {
             assert!((0.7..1.3).contains(&step), "{step}");
             assert!((8.0..22.0).contains(&pair[0].0), "{} late", pair[0].0);
         }
+    }
+
+    /// Plays news of something that moves by 1 a tick, which come as `line`
+    /// says: how late each is, or that it is lost. It is shown soonest from
+    /// tick 200 to 400. Gives how late it was shown and its steps.
+    fn play(every: u32, line: impl Fn(u32) -> Option<u32>) -> Vec<(f64, f64)> {
+        let mut clock = HostClock::default();
+        let mut following = Following::default();
+        let mut on_the_way: Vec<(u32, u32)> = Vec::new();
+        let (mut shown, mut before) = (Vec::new(), 0.0);
+        for now in 0..600u32 {
+            let host = now + 1000;
+            if host.is_multiple_of(every) {
+                on_the_way.extend(line(host).map(|late| (now + late, host)));
+            }
+            for (_, tick) in on_the_way.extract_if(.., |(at, _)| *at <= now) {
+                clock.hear(tick);
+                following.hear(tick, DVec3::X * f64::from(tick), &moved(0));
+            }
+            clock.tick();
+            let at = following.now(&clock, (200..400).contains(&now));
+            let at = at.map_or(0.0, |at| at.place.x);
+            shown.push((f64::from(host) - at, at - before));
+            before = at;
+        }
+        shown
+    }
+
+    #[test]
+    fn what_we_steer_is_shown_as_soon_as_its_news_come() {
+        // At once, as in a game that is its own host: no wait at all.
+        let near = play(1, |_| Some(0));
+        assert!(near[190].0 > 1.4, "{}", near[190].0);
+        assert!(
+            (215..400).all(|i| near[i].0 < 0.05),
+            "{:?}",
+            &near[215..225]
+        );
+        assert!(near[450].0 > 1.4);
+        // A steady line costs what it takes, and news every third tick two
+        // more, since there is none in between.
+        let far = play(3, |_| Some(6));
+        assert!((240..400).all(|i| (far[i].0 - 8.0).abs() < 0.1));
+        // On a bad one it is as late as the worst, which still is sooner.
+        let bad = play(3, |host| {
+            (!host.is_multiple_of(15)).then_some(5 + host * 7 % 5)
+        });
+        let most = (260..400).map(|i| bad[i].0).fold(0.0, f64::max);
+        let usual = (100..200).map(|i| bad[i].0).fold(f64::MAX, f64::min);
+        assert!(most < 11.1 && usual > 13.0, "{most} {usual}");
+        for (name, shown) in [("near", near), ("far", far), ("bad", bad)] {
+            for (i, (_, step)) in shown.iter().enumerate().skip(100) {
+                // It never stops or jumps, also while it changes.
+                assert!((0.55..1.45).contains(step), "{name} {i}: {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_late_packet_does_not_keep_it_late() {
+        // For a while news take 8 ticks longer.
+        let shown = play(1, |host| {
+            Some(if (1250..1270).contains(&host) { 8 } else { 0 })
+        });
+        assert!(shown[249].0 < 0.05);
+        assert!((7.0..9.0).contains(&shown[300].0), "{}", shown[300].0);
+        assert!(shown[395].0 < 1.0, "{}", shown[395].0);
+        // It stops only in the moment that nobody could foresee.
+        let stops = (200..400).filter(|i| shown[*i].1 < 0.4).count();
+        assert!(stops <= 9, "{stops}");
     }
 
     #[test]
