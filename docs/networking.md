@@ -415,12 +415,31 @@ None of these calls wait for the network. Use `run` to change the connection fro
 your thread. If a received packet changes how the next one is read, such as one
 that starts encryption, handle it on the network thread: `spawn_with` takes a
 function that is called there for every packet and may also decode it into your own
-type. When `max_waiting` packets are waiting for you, the driver stops reading, so
-the other side slows down.
+type. When `max_waiting` decoded inbox entries are waiting for you, the driver
+stops taking packets from the connection. With a TCP stream, the separate read
+buffer eventually fills and flow control slows the other side.
+
+The inbox limit counts entries, not the bytes allocated by a decoded value.
+The stream's read and write buffer limits do not cover the driver's outgoing
+command queue. A successful `send` queues work and gives it a sequence number;
+it does not mean that the transport accepted it or the peer processed it.
+Use `written`, `waiting`, `stats` and the connection's closed/error state to
+track progress. Applications that produce large streams of data should manage
+their own outstanding work rather than queue the whole stream at once.
 
 `packet_link_pair` connects two ends in the same process with the same functions
-and no bytes in between, optionally with simulated latency. Write your code
-against the `Connection` trait and it works with both.
+and no framing, compression or encryption, optionally with simulated latency.
+Write your code against the `Connection` trait and it works with both. The
+local link does not enforce the TCP buffer limits: if the receiver stops taking
+packets, the packets stay in the link. A driver inbox cap alone does not bound
+that link's queued data.
+
+`close` requests graceful closure, allowing previously flushed data to go out;
+dropping the driver requests closure without waiting for its worker. If the
+program needs to know that the worker has actually stopped, keep the driver
+and use `close_and_join`. A retained callback can still run until the worker
+exits, so session-owned state must not be reused merely because closure was
+requested.
 
 ### Encrypted streams
 
