@@ -146,9 +146,9 @@ be, with `camera:` before its name:
 
 | Field | Default | |
 |---|---|---|
-| `name` | empty | What follows `camera:` where the picture is shown. Each camera needs its own |
-| `size` | `[512, 512]` | Width and height in pixels. They also give the picture its shape |
-| `refresh` | `always` | When it is drawn: `always` is every frame, `times` is `per_second`, and `asked` is once, then again after `draw_again()` |
+| `name` | empty | What follows `camera:` where the picture is shown. Give each producer a distinct name; duplicate names are reported as a renderer problem |
+| `size` | `[512, 512]` | Width and height in pixels, clamped to 1 through the device's 2D texture limit |
+| `refresh` | `always` | Every frame, approximately `per_second` times per second of game time, or on request with `draw_again()` |
 | `shadows` | `true` | Whether things cast shadows in it |
 | `without` | none | [Parts of the renderer](render-graph.md#how-a-frame-is-drawn) to leave out, such as `["particles", "water"]` |
 
@@ -168,10 +168,22 @@ fn equipped(mut portraits: Query<&mut CameraPicture>) {
 }
 ```
 
-Each picture draws the scene once more, so small ones that are refreshed a few times a
-second cost the least. `shadows` off, a small `far` on the `Camera` and `without` save more.
-The [GPU times](profiling.md) list each as `camera NAME`. While the camera's
-`active` is off, the picture stays as it is.
+A picture can take more than one draw to settle, including when using `asked` or `times`.
+A timed picture is drawn at most once per frame; the requested rate is not a fixed-time
+simulation schedule. While the same camera's `active` is off, its picture stays as it is.
+Use distinct, stable names across scenes or levels, especially if a replacement camera
+starts inactive: the renderer may reuse the previous texture for an identical name and
+size. Do not use an inactive picture as evidence that its new scene has loaded. For UI
+images, set an explicit display size if the producer's size may differ from the layout
+size. Avoid continually generating new names in long-running UI sessions: old UI texture
+registrations can remain cached after their camera disappears.
+
+Each refreshed picture draws the scene again, so choose a small size and update rate
+that fits the display. The renderer retains an output texture per named picture, even
+when the camera is inactive, plus temporary render targets for the sizes in use.
+The engine does not automatically choose a budget for all the pictures. `shadows` off,
+a small `far` on the `Camera` and `without` can save more work. The [GPU times](profiling.md)
+list each draw as `camera NAME` when GPU timing is available.
 
 What a picture doesn't have:
 
