@@ -278,9 +278,10 @@ pub struct WorkerOptions {
     /// (default `true`). With `false` every write reaches the store, in
     /// submission order; a load still reads the newest waiting write.
     pub coalesce: bool,
-    /// Loads go before queued writes (default `true`). With `false` a load
-    /// waits behind the writes queued before it, so the store sees reads
-    /// and writes in submission order.
+    /// Loads go before queued writes (default `true`), but for one write after
+    /// every few loads, so that a world that is always loading is also saved.
+    /// With `false` a load waits behind the writes queued before it, so the
+    /// store sees reads and writes in submission order.
     pub loads_first: bool,
 }
 
@@ -305,23 +306,35 @@ impl WorkerOptions {
 
 type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
 
-enum Op {
+/// Loads in a row, at most, while something else waits.
+const LOADS_IN_A_ROW: u32 = 8;
+
+enum Op<S> {
     /// A write; `Some` carries it (non-coalescing), `None` takes the newest
     /// from the map (coalescing). The number matches the map entry it
     /// belongs to.
     Write(Key, Option<Write>, u64),
     Load(LoadHandle),
+    Job(Job<S>),
+    /// A sync for all flushes up to this one. With `last` it isn't put off any
+    /// more until those that wait behind it.
+    Sync {
+        upto: u64,
+        last: bool,
+    },
 }
 
 struct State<S> {
     options: WorkerOptions,
     /// The newest waiting write of each cell, with its sequence number.
     writes: BTreeMap<Key, (u64, Write)>,
-    queue: VecDeque<Op>,
+    queue: VecDeque<Op<S>>,
     queued_writes: usize,
     next_seq: u64,
     loads: VecDeque<LoadHandle>,
-    jobs: VecDeque<Job<S>>,
+    /// Those done since the last thing in the queue.
+    loads_in_a_row: u32,
+    queued_jobs: usize,
     /// Writes taken by the worker and not yet finished.
     in_flight: usize,
     /// The write the worker is applying now, readable until it is done.
@@ -393,7 +406,8 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
                 queued_writes: 0,
                 next_seq: 0,
                 loads: VecDeque::new(),
-                jobs: VecDeque::new(),
+                loads_in_a_row: 0,
+                queued_jobs: 0,
                 in_flight: 0,
                 flying: None,
                 failed: BTreeMap::new(),
@@ -559,6 +573,8 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
     /// [`take_errors`](Self::take_errors), if any (the errors stay listed),
     /// so after reading those, `Ok` means that everything is saved. That also
     /// holds while other threads flush or take the errors.
+    ///
+    /// It doesn't wait for what other threads go on to load and save meanwhile.
     pub fn flush(&self) -> Result<(), String> {
         let sync = self.start_flush();
         self.end_flush(sync)
@@ -572,6 +588,13 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
         let sync = state.sync_requested;
         let before = state.errors.first().map(|(l, c, e)| told(l, *c, e));
         state.flushes.insert(sync, before);
+        match state.queue.back_mut() {
+            Some(Op::Sync { upto, .. }) => *upto = sync,
+            _ => {
+                let last = false;
+                state.queue.push_back(Op::Sync { upto: sync, last });
+            }
+        }
         drop(state);
         self.shared.work.notify_one();
         sync
@@ -614,11 +637,12 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
         let slot = Arc::new((Mutex::new(None), Condvar::new()));
         let result = slot.clone();
         let mut state = self.lock();
-        state.jobs.push_back(Box::new(move |store| {
+        state.queued_jobs += 1;
+        state.queue.push_back(Op::Job(Box::new(move |store| {
             let value = panic::catch_unwind(AssertUnwindSafe(|| f(store)));
             *result.0.lock().expect("job") = Some(value);
             result.1.notify_all();
-        }));
+        })));
         drop(state);
         self.shared.work.notify_one();
         let mut value = slot.0.lock().expect("job");
@@ -680,10 +704,7 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
     /// Whether nothing is waiting or running.
     pub fn is_idle(&self) -> bool {
         let state = self.lock();
-        state.queue.is_empty()
-            && state.loads.is_empty()
-            && state.jobs.is_empty()
-            && state.in_flight == 0
+        state.queue.is_empty() && state.loads.is_empty() && state.in_flight == 0
     }
 }
 
@@ -707,6 +728,30 @@ fn told(level: &str, cell: Cell, error: &StoreError) -> String {
 }
 
 impl<S> State<S> {
+    /// Whether the next load is due before what is in the queue.
+    fn loads_now(&self) -> bool {
+        // Someone stands still until a flush or a job is done.
+        let is_waited_for = self.synced < self.sync_requested || self.queued_jobs > 0;
+        let most = if is_waited_for { 1 } else { LOADS_IN_A_ROW };
+        self.queue.is_empty() || self.loads_in_a_row < most
+    }
+
+    /// Whether a sync can wait for a later one that is in the queue already, so
+    /// that many flushes at once share it.
+    fn puts_off_sync(&mut self) -> bool {
+        let is_sync = |op: &Op<S>| matches!(op, Op::Sync { .. });
+        if (self.queue.iter()).any(|op| matches!(op, Op::Sync { last: true, .. })) {
+            return true;
+        }
+        let Some(at) = self.queue.iter().rposition(is_sync) else {
+            return false;
+        };
+        if let Op::Sync { last, .. } = &mut self.queue[at] {
+            *last = true;
+        }
+        true
+    }
+
     /// Tells the flushes that wait for a sync, up to this one.
     fn tell_flushes(&mut self, upto: u64, level: &str, cell: Cell, error: &StoreError) {
         for (_, first) in self.flushes.range_mut(self.synced + 1..=upto) {
@@ -774,7 +819,10 @@ fn read<S: CellStore>(shared: &Shared<S>, load: &LoadHandle) {
 fn run<S: CellStore>(shared: &Shared<S>) {
     let mut state = shared.state.lock().expect("store worker");
     loop {
-        if let Some(load) = state.loads.pop_front() {
+        if state.loads_now()
+            && let Some(load) = state.loads.pop_front()
+        {
+            state.loads_in_a_row += 1;
             drop(state);
             read(shared, &load);
             state = shared.state.lock().expect("store worker");
@@ -782,12 +830,35 @@ fn run<S: CellStore>(shared: &Shared<S>) {
             continue;
         }
         if let Some(op) = state.queue.pop_front() {
+            state.loads_in_a_row = 0;
             let (key, write) = match op {
                 Op::Load(load) => {
                     drop(state);
                     read(shared, &load);
                     state = shared.state.lock().expect("store worker");
                     state.stats.loads += 1;
+                    continue;
+                }
+                Op::Job(job) => {
+                    state.queued_jobs -= 1;
+                    drop(state);
+                    job(&mut shared.write());
+                    state = shared.state.lock().expect("store worker");
+                    continue;
+                }
+                Op::Sync { upto, last } => {
+                    if !last && state.puts_off_sync() {
+                        continue;
+                    }
+                    drop(state);
+                    let result = guarded(|| shared.write().sync());
+                    state = shared.state.lock().expect("store worker");
+                    if let Err(error) = result {
+                        state.tell_flushes(upto, "", Cell::default(), &error);
+                        state.errors.push((String::new(), Cell::default(), error));
+                    }
+                    state.synced = upto;
+                    shared.done.notify_all();
                     continue;
                 }
                 Op::Write(key, write, seq) => {
@@ -836,25 +907,6 @@ fn run<S: CellStore>(shared: &Shared<S>) {
                     state.errors.push((key.0, key.1, error));
                 }
             }
-            continue;
-        }
-        if let Some(job) = state.jobs.pop_front() {
-            drop(state);
-            job(&mut shared.write());
-            state = shared.state.lock().expect("store worker");
-            continue;
-        }
-        if state.synced < state.sync_requested {
-            let target = state.sync_requested;
-            drop(state);
-            let result = guarded(|| shared.write().sync());
-            state = shared.state.lock().expect("store worker");
-            if let Err(error) = result {
-                state.tell_flushes(target, "", Cell::default(), &error);
-                state.errors.push((String::new(), Cell::default(), error));
-            }
-            state.synced = target;
-            shared.done.notify_all();
             continue;
         }
         if state.shutdown {
@@ -973,5 +1025,128 @@ mod tests {
         end.send(true).unwrap();
         worker.flush().unwrap();
         drop(end);
+    }
+
+    /// Says what it does next, and waits until it may.
+    struct Steps(Mutex<(Sender<String>, Receiver<bool>)>);
+
+    impl Steps {
+        fn step(&self, what: String) -> Result<(), StoreError> {
+            let both = self.0.lock().unwrap();
+            let _ = both.0.send(what);
+            match both.1.recv() {
+                Ok(false) => Err(other("unplugged".into())),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    impl CellStore for Steps {
+        fn read(&self, _: &str, cell: Cell) -> Result<Option<Vec<u8>>, StoreError> {
+            self.step(format!("read {}", cell.x)).map(|()| None)
+        }
+        fn write(&mut self, _: &str, cell: Cell, _: &[u8]) -> Result<(), StoreError> {
+            self.step(format!("write {}", cell.x))
+        }
+        fn delete(&mut self, _: &str, _: Cell) -> Result<bool, StoreError> {
+            Ok(false)
+        }
+        fn cells(&self, _: &str) -> Result<Vec<Cell>, StoreError> {
+            Ok(Vec::new())
+        }
+        fn sync(&mut self) -> Result<(), StoreError> {
+            self.step("sync".into())
+        }
+    }
+
+    fn steps() -> (StoreWorker<Steps>, Receiver<String>, Sender<bool>) {
+        let (says, said) = mpsc::channel();
+        let (go, may) = mpsc::channel();
+        let store = Steps(Mutex::new((says, may)));
+        (StoreWorker::new(store).unwrap(), said, go)
+    }
+
+    #[test]
+    fn a_flush_ends_while_others_go_on_loading_and_saving() {
+        let (worker, said, go) = steps();
+        let mut next = 0;
+        // More with every step than one step can do.
+        let mut more = |worker: &StoreWorker<Steps>| {
+            for _ in 0..2 {
+                worker.load("l", Cell::column(-next, 0));
+                worker.save("l", Cell::column(next, 0), vec![1]);
+                next += 1;
+            }
+            let mut state = worker.lock();
+            state.queued_jobs += 1;
+            state.queue.push_back(Op::Job(Box::new(|_| {})));
+        };
+        more(&worker);
+        assert!(said.recv().unwrap().starts_with("read"));
+        let first = worker.start_flush();
+        let mut done = Vec::new();
+        loop {
+            more(&worker);
+            // The first write fails, and another thread flushes meanwhile.
+            go.send(done.len() != 1).unwrap();
+            done.push(said.recv().unwrap());
+            if done.len() == 2 {
+                worker.start_flush();
+            }
+            if done.last().unwrap() == "sync" {
+                break;
+            }
+        }
+        // All that was asked for before the later flush, each after a load.
+        assert_eq!(done[..3], ["write 0", "read -1", "write 1"]);
+        assert!(done.len() < 30, "{done:?}");
+        drop(go);
+        assert!(worker.end_flush(first).unwrap_err().contains("unplugged"));
+    }
+
+    #[test]
+    fn a_world_that_is_always_loading_is_also_saved() {
+        let (worker, said, go) = steps();
+        let load = |x| worker.load("l", Cell::column(x, 1));
+        load(0);
+        said.recv().unwrap();
+        for x in 1..40 {
+            load(x);
+        }
+        for x in 0..3 {
+            worker.save("l", Cell::column(x, 0), vec![1]);
+        }
+        let done: Vec<String> = (0..30)
+            .map(|_| {
+                go.send(true).unwrap();
+                said.recv().unwrap()
+            })
+            .collect();
+        let writes = done.iter().enumerate().filter(|(_, d)| d.starts_with("w"));
+        let writes: Vec<usize> = writes.map(|(i, _)| i).collect();
+        assert_eq!(writes, [7, 16, 25]);
+        drop(go);
+    }
+
+    #[test]
+    fn many_flushes_at_once_share_a_sync() {
+        let (worker, said, go) = steps();
+        worker.save("l", Cell::column(0, 0), vec![1]);
+        said.recv().unwrap();
+        let all: Vec<u64> = (1..20)
+            .map(|x| {
+                worker.save("l", Cell::column(x, 0), vec![1]);
+                worker.start_flush()
+            })
+            .collect();
+        for _ in 0..21 {
+            go.send(true).unwrap();
+        }
+        for sync in all {
+            worker.end_flush(sync).unwrap();
+        }
+        let said: Vec<String> = said.try_iter().collect();
+        assert_eq!(said.iter().filter(|s| *s == "sync").count(), 1);
+        drop(go);
     }
 }

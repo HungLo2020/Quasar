@@ -20,8 +20,15 @@ pub struct HostClock {
     /// How late something has to be shown to have had news all the time, in
     /// each of the last tens of ticks, newest first.
     late: [Option<f64>; 6],
+    /// How late the news since our last tick were: most of all, and the newest.
+    came: Option<[f64; 2]>,
+    /// News are late all of a sudden: since when, and how much at most.
+    stall: Option<(f64, f64)>,
+    /// When the last stall was over.
+    stalled: Option<f64>,
     /// When the newest news came, in our ticks.
     heard: f64,
+    due: Option<f64>,
     soonest: Option<f64>,
 }
 
@@ -29,6 +36,14 @@ pub struct HostClock {
 const CHANGES: f64 = 10.0;
 /// How much faster or slower it may look meanwhile.
 const HURRY: f64 = 0.3;
+/// How much faster what can't wait catches up after news stood still, and how
+/// much slower it falls back when they are late.
+const CATCH_UP: f64 = 0.4;
+/// Our ticks that news which are late all of a sudden get to be on time again.
+/// If they are, it was a stall, and not a slower line.
+const STALL: f64 = 5.0;
+/// Two stalls within so many ticks are a bad line.
+const AGAIN: f64 = 60.0;
 
 impl HostClock {
     /// News of the host's `tick` arrived.
@@ -68,13 +83,49 @@ impl HostClock {
         // It is first used in our next tick. Until the one before that, the
         // news before it had to do.
         let late = self.local + 1.0 - f64::from(tick) + since - 1.0;
+        self.came = Some([self.came.map_or(late, |[most, _]| most.max(late)), late]);
+    }
+
+    /// Takes note of how late the news of this tick were. A single stall, after
+    /// which everything comes at once, says nothing about the next news.
+    fn count_late(&mut self) {
+        let worst = |late: &[Option<f64>]| late.iter().flatten().copied().reduce(f64::max);
+        let Some([most, newest]) = self.came.take() else {
+            return;
+        };
+        let usual = worst(&self.late);
+        let first = self.stalled.is_none_or(|at| self.local - at > AGAIN);
+        if self.stall.is_none() && first && usual.is_some_and(|usual| most > usual + 2.0) {
+            self.stall = Some((self.local, most));
+        }
+        let mut late = most;
+        if let (Some((since, before)), Some(usual)) = (self.stall, usual) {
+            late = before.max(most);
+            self.stall = None;
+            if newest <= usual + 1.0 {
+                self.stalled = Some(self.local);
+                late = newest;
+            } else if self.local - since < STALL {
+                self.stall = Some((since, late));
+                return;
+            }
+        }
         self.late[0] = Some(self.late[0].map_or(late, |most| most.max(late)));
     }
 
     /// The host's tick that is shown now of what can't wait, see
-    /// [`Following::now`]. Not a whole number.
+    /// [`Following::now`]. Not a whole number. It stops at the newest news when
+    /// the host stalls, and then catches up 1.4 times as fast.
     pub fn soonest(&self) -> Option<f64> {
         self.soonest
+    }
+
+    /// The host's tick that [`Self::soonest`] would be at if the host never
+    /// stalled. For a game that goes on moving things by its own guess while
+    /// news are missing: this goes on as well, so that the guess and the news
+    /// after it meet.
+    pub fn due(&self) -> Option<f64> {
+        self.due
     }
 
     /// The host's tick that is shown now. Not a whole number.
@@ -88,17 +139,27 @@ impl HostClock {
         self.newest?;
         let late = 1.5 * self.period + 2.0 * self.jitter + 1.0;
         self.shown = Some(towards(self.shown, self.local + self.ahead - late));
-        self.soonest = match self.late.iter().flatten().copied().reduce(f64::max) {
-            Some(late) => Some(towards(self.soonest, self.local - late)),
-            None => self.soonest.map(|soonest| soonest + 1.0),
+        self.count_late();
+        let late = self.late.iter().flatten().copied().reduce(f64::max);
+        self.due = match late {
+            Some(late) => Some(towards(self.due, self.local - late)),
+            None => self.due.map(|due| due + 1.0),
         };
         // Without news things stop. If the clock went on, they would jump
         // with the next ones.
-        if let (Some(soonest), Some(newest)) = (&mut self.soonest, self.newest)
-            && self.local - self.heard <= STILL
-        {
-            *soonest = soonest.min(f64::from(newest));
-        }
+        let waits = self.local - self.heard <= STILL;
+        let newest = self.newest.filter(|_| waits).map(f64::from);
+        self.soonest = self.due.map(|due| {
+            let newest = newest.unwrap_or(f64::INFINITY);
+            let wanted = late.map_or(due, |late| due.min(self.local - late));
+            match self.soonest.map(|s| s + 1.0) {
+                Some(next) if (wanted - next).abs() < 30.0 => {
+                    wanted.clamp(next - CATCH_UP, next + CATCH_UP)
+                }
+                _ => wanted,
+            }
+            .min(newest)
+        });
         if self.local % 10.0 == 0.0 {
             self.late.rotate_right(1);
             self.late[0] = None;
@@ -347,6 +408,53 @@ mod tests {
         // It stops only in the moment that nobody could foresee.
         let stops = (200..400).filter(|i| shown[*i].1 < 0.4).count();
         assert!(stops <= 9, "{stops}");
+    }
+
+    /// The host stands still for 9 ticks each time, and then does them at once.
+    fn stalls(at: &'static [u32]) -> impl Fn(u32) -> Option<u32> {
+        move |host| {
+            let stall = at.iter().find(|at| (**at..**at + 9).contains(&host));
+            Some(stall.map_or(0, |at| at + 8 - host))
+        }
+    }
+
+    #[test]
+    fn one_stall_of_the_host_is_soon_over() {
+        let shown = play(1, stalls(&[1250]));
+        assert!(shown[257].0 > 7.9, "{}", shown[257].0);
+        for (i, (late, step)) in shown.iter().enumerate().take(400).skip(258) {
+            assert!((0.9..1.45).contains(step), "{i}: {step}");
+            assert!(i < 280 || *late < 0.05, "{i}: {late}");
+        }
+        // Also when what was missed takes some ticks to come.
+        let shown = play(1, |host| match host {
+            1250..1259 => Some(1258 - host + (host - 1250) / 3),
+            _ => Some(0),
+        });
+        assert!((285..400).all(|i| shown[i].0 < 0.05), "{}", shown[285].0);
+        // One that stalls again and again is shown late enough for it.
+        let shown = play(1, stalls(&[1220, 1250, 1280, 1310, 1340, 1370]));
+        assert!((350..395).all(|i| shown[i].1 > 0.55));
+        assert!((7.0..9.0).contains(&shown[390].0), "{}", shown[390].0);
+    }
+
+    #[test]
+    fn a_guess_meets_the_news_after_a_stall() {
+        let mut clock = HostClock::default();
+        let line = stalls(&[250]);
+        let mut due = 0.0;
+        for now in 0..400u32 {
+            for host in now.saturating_sub(9)..=now {
+                if line(host) == Some(now - host) {
+                    clock.hear(host);
+                }
+            }
+            clock.tick();
+            let before = std::mem::replace(&mut due, clock.due().unwrap());
+            assert!(now < 100 || (due - before - 1.0).abs() < 0.05, "{now}");
+            assert!(clock.soonest().unwrap() <= due);
+        }
+        assert!((due - 399.0).abs() < 0.05, "{due}");
     }
 
     #[test]

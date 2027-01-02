@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// A file that appears under its name only once it is complete, for contents
 /// that come in pieces, such as a download. Until [`finish`](Self::finish) it
@@ -141,9 +141,19 @@ impl NewFile {
     }
 
     /// Chooses another name in the same folder, for example because the first
-    /// one is taken.
-    pub fn set_name(&mut self, name: impl AsRef<OsStr>) {
-        self.path = folder_of(&self.path).join(name.as_ref());
+    /// one is taken. A path, `..` or nothing at all isn't a name: that gives an
+    /// [`ErrorKind::InvalidInput`](io::ErrorKind::InvalidInput), and the file
+    /// keeps its name and contents.
+    pub fn set_name(&mut self, name: impl AsRef<OsStr>) -> io::Result<()> {
+        let name = name.as_ref();
+        let mut parts = Path::new(name).components();
+        // `a/` and `./a` have one normal part, too.
+        if !matches!(parts.next(), Some(Component::Normal(only)) if only == name) {
+            let text = format!("{name:?} is not the name of a file in a folder");
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, text));
+        }
+        self.path = folder_of(&self.path).join(name);
+        Ok(())
     }
 
     /// Waits until everything written is on the disk. [`finish`](Self::finish)
@@ -177,7 +187,7 @@ impl NewFile {
     ///     Err(FinishError::NotPlaced { mut file, error })
     ///         if error.kind() == ErrorKind::AlreadyExists =>
     ///     {
-    ///         file.set_name("backup-2.zip");
+    ///         file.set_name("backup-2.zip")?;
     /// #       let options = FinishOptions { durable: cfg!(unix), ..options };
     ///         file.finish_with(options)?;
     ///     }
@@ -321,7 +331,16 @@ mod tests {
         };
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&path).unwrap(), b"one");
-        file.set_name("b");
+        for wrong in ["", ".", "..", "/b", "../b", "x/b", "b/", "./b", "x/../b"] {
+            let error = file.set_name(wrong).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{wrong}");
+            assert_eq!(file.path(), path);
+        }
+        #[cfg(windows)]
+        for wrong in ["C:b", r"C:\b", r"x\b", r"\b"] {
+            assert!(file.set_name(wrong).is_err(), "{wrong}");
+        }
+        file.set_name("b").unwrap();
         assert_eq!(file.path(), dir.path().join("b"));
         file.finish_with(KEEP).unwrap();
         assert_eq!(fs::read(dir.path().join("b")).unwrap(), b"two");
@@ -331,6 +350,21 @@ mod tests {
         assert_eq!(names(dir.path()), ["a", "b"]);
         new(&path, b"four").finish().unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"four");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_need_not_be_text() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = new(&dir.path().join("a"), b"one");
+        let name = OsStr::from_bytes(b"b\xff..");
+        file.set_name(name).unwrap();
+        assert_eq!(file.path().file_name(), Some(name));
+        // Not every disk takes one.
+        if file.finish_with(KEEP).is_ok() {
+            assert_eq!(fs::read(dir.path().join(name)).unwrap(), b"one");
+        }
     }
 
     #[test]

@@ -164,6 +164,9 @@ worker.flush()?;
 - A load sees what was saved last, even if that hasn't reached the disk yet or couldn't.
 - Saving the same cell again before it is written replaces the waiting write. Loads go
   before writes. Use `WorkerOptions::ORDERED` if the store needs every write in order.
+- `flush` waits for what was saved before it, and not for what other threads go on to load
+  and save meanwhile. Loads go before saves, but for one save after every few loads, so a
+  world that is always loading is also saved.
 - A successful `flush`, or `sync` on the store itself, makes completed operations durable
   when the store and filesystem support the necessary barriers. Windows and some network
   drives decide themselves when a new file's name is on the disk, so there the last

@@ -373,8 +373,8 @@ match file.finish_with(options) {
 }
 ```
 
-For a name conflict, pass a single filename, not a path, to `set_name` before retrying.
-That keeps the temporary file and its destination in the same directory.
+For a name conflict, give `set_name` another filename and finish again. It refuses paths
+and `..`, so the file stays in the folder that it was made for.
 
 With `durable`, `finish_with` syncs the file before publishing it and attempts to sync
 its parent directory and ancestors on the same filesystem. On an inaccessible ancestor,

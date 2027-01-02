@@ -251,9 +251,15 @@ blend over at least ten client ticks; larger clock differences can take longer.
 
 This reduces interpolation delay, not network latency or input round-trip time. It is
 not client-side vehicle prediction. When packets are later than those observed over the
-recent 60 client ticks, a replica can briefly stop while waiting for news. For a small
-vehicle, you can set its `Owner` instead: then the player's computer moves it at once,
-and the host corrects it.
+recent 60 client ticks, a replica can briefly stop while waiting for news. After a single
+stall, such as a host that saves for a moment, it catches up 1.4 times as fast and is on
+time again. Only when that happens again within 60 ticks is it shown later for a while.
+For a small vehicle, you can set its `Owner` instead: then the player's computer moves it
+at once, and the host corrects it.
+
+Without the ECS, `HostClock` and `Following` in `quasar-replicate` do the same. If your
+game moves the vehicle on by its own guess while news are missing, read the clock with
+`HostClock::due`: it doesn't stop during a stall, so your guess and the news after it meet.
 
 ## Shots
 
