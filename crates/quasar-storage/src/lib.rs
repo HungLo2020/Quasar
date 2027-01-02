@@ -1,5 +1,6 @@
 //! Where portable games ([`GamePaths`]) and installed programs
 //! ([`ProgramPaths`]) keep their files, and atomic JSON persistence.
+mod backup;
 mod disk;
 mod new_file;
 mod program;

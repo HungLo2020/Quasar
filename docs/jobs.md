@@ -204,9 +204,7 @@ it short.
 `run_all` runs all that are ready. `metrics()` counts jobs that are queued, running,
 finished and failed. The `diagnostics` feature logs them ([logging](diagnostics.md)).
 
-A successful `spawn` on a manual pool only queues work; it does not start an executor.
-When worker creation fails, return the error or choose a deliberately driven fallback.
-Do not substitute a manual pool for a background service that only polls results, such
-as a file loader or network task. Nor should a frame drain slow or unbounded I/O jobs just
-to make that fallback progress. Scoped or bounded deterministic work can use a manual
-pool explicitly.
+With a manual pool, `spawn` only queues a job; nothing runs until you call one of these. So
+don't use one in place of a pool whose threads could not be started, when the rest of the
+program only waits for results, as with a file loader or a download. Return the error
+instead. Slow jobs that read files don't belong in a frame either.

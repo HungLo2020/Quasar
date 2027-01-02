@@ -118,6 +118,7 @@ mod tests {
             let save = |name: PathBuf, text: &'static [u8]| {
                 let options = SaveOptions {
                     expect: expect.clone(),
+                    backup: true,
                     ..SaveOptions::default()
                 };
                 let save = move || save_file(&name, text, &options);
@@ -144,17 +145,28 @@ mod tests {
             assert_eq!(results[1 - winner], Err(refused));
             assert_eq!(text, [&b"first"[..], b"second"][winner]);
         };
+        // The backup is from before the save that succeeded, whoever else
+        // tried.
+        let backup = |name: &str| {
+            let at = dir.path().join(name);
+            let found = fs::read(&at).ok();
+            let _ = fs::write(at, b"older");
+            found
+        };
         fs::write(&file, b"old").unwrap();
+        backup("a~");
         one(
             race([file.clone(), file.clone()], &old()),
             SaveProblem::Changed,
         );
+        assert_eq!(backup("a~").as_deref(), Some(&b"old"[..]));
         // Nobody had the file yet.
         let new = dir.path().join("new");
         one(
             race([new.clone(), new], &Expect::Missing),
             SaveProblem::Exists,
         );
+        assert!(!dir.path().join("new~").exists());
         // Written in place, by another name.
         let twin = dir.path().join("twin");
         fs::hard_link(&file, &twin).unwrap();
@@ -164,9 +176,18 @@ mod tests {
         } else {
             [file.clone(), file]
         };
-        one(race(names, &old()), SaveProblem::Changed);
+        backup("twin~");
+        let (results, text) = race(names.clone(), &old());
+        let winner = results.iter().position(Result::is_ok).unwrap();
+        one((results, text), SaveProblem::Changed);
+        let of_winner = names[winner].file_name().unwrap().to_str().unwrap();
+        for name in ["a", "twin"] {
+            let of_it = if name == of_winner { "old" } else { "older" };
+            let found = backup(&format!("{name}~"));
+            assert_eq!(found.as_deref(), Some(of_it.as_bytes()));
+        }
         let left = fs::read_dir(dir.path()).unwrap().count();
-        assert_eq!(left, 3, "no lock stays behind");
+        assert_eq!(left, 5, "no lock stays behind");
     }
 
     #[test]

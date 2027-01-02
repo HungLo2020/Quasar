@@ -1,6 +1,7 @@
 //! Saving the user's own files: a failed save leaves the old contents, the
 //! file stays what it was (permissions, owner, links), and changes made by
 //! other programs are noticed instead of overwritten.
+use crate::backup::Backup;
 use crate::disk::unfinished;
 use crate::turn::Turn;
 use serde::{Deserialize, Serialize};
@@ -10,9 +11,9 @@ use std::{
     hash::Hasher,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, PersistError};
 
 /// Which contents a file had: its length and a checksum. The same contents
 /// give the same version in every run, so it can be stored.
@@ -117,7 +118,8 @@ pub struct SaveOptions {
     pub expect: Expect,
     /// Also replace a file that the user has marked read-only. Ask first.
     pub replace_read_only: bool,
-    /// Keep the previous contents beside the file, with `~` after its name.
+    /// Keep the previous contents beside the file, with `~` after its name. A
+    /// save that fails leaves the backup from before.
     pub backup: bool,
 }
 
@@ -213,6 +215,26 @@ pub fn save_file(
     bytes: &[u8],
     options: &SaveOptions,
 ) -> Result<FileVersion, SaveError> {
+    save(path, bytes, options).map(|saved| saved.version)
+}
+
+/// What a save has written.
+struct Saved {
+    version: FileVersion,
+    /// The file itself, even if another one has its name by now.
+    seen: Option<Seen>,
+}
+
+impl Saved {
+    fn new(bytes: &[u8], file: &fs::File) -> Self {
+        Self {
+            version: FileVersion::of(bytes),
+            seen: file.metadata().ok().map(|meta| Seen::of(&meta)),
+        }
+    }
+}
+
+fn save(path: &Path, bytes: &[u8], options: &SaveOptions) -> Result<Saved, SaveError> {
     let path = &follow_links(path).map_err(|e| io_error(path, &e))?;
     let fail = |e: io::Error| io_error(path, &e);
     let folder = path
@@ -226,7 +248,7 @@ pub fn save_file(
         }
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return write_new(path, folder, bytes, &options.expect);
+            return write_new(path, folder, bytes, options);
         }
         Err(e) => return Err(fail(e)),
     };
@@ -247,15 +269,12 @@ pub fn save_file(
         }
     }
     check(path, &options.expect)?;
-    if options.backup {
-        copy_beside(path, folder, &backup_path(path), &old).map_err(fail)?;
-    }
     if links(&old) == 1
-        && let Some(done) = replace(path, folder, bytes, &old, &options.expect)?
+        && let Some(done) = replace(path, folder, bytes, &old, options)?
     {
         return Ok(done);
     }
-    write_in_place(path, folder, bytes, &options.expect, &old)
+    write_in_place(path, folder, bytes, options, &old)
 }
 
 /// Waits for other saves of the file. Who writes over anything doesn't wait
@@ -272,17 +291,48 @@ fn take_turn(path: &Path, expect: &Expect) -> Result<Option<Turn>, SaveError> {
     }
 }
 
-/// Gives a whole new file its name, if `expect` still holds.
-fn publish(mut new: NamedTempFile, path: &Path, expect: &Expect) -> Result<(), SaveError> {
+/// The backup that `options` ask for, made by whoever has the turn.
+fn back_up(path: &Path, folder: &Path, options: &SaveOptions) -> Result<Option<Backup>, SaveError> {
+    let backup = options.backup.then(|| Backup::make(path, folder));
+    backup.transpose().map_err(|e| io_error(path, &e))
+}
+
+/// Gives a new file its name. Who expects no file never replaces one, whatever
+/// was there a moment ago.
+fn give_name(
+    new: NamedTempFile,
+    path: &Path,
+    expect: &Expect,
+    is_missing: bool,
+) -> Result<fs::File, PersistError> {
+    match is_missing || *expect == Expect::Missing {
+        true => new.persist_noclobber(path),
+        false => new.persist(path),
+    }
+}
+
+/// Gives a whole new file its name, if what the options expect still holds.
+fn publish(
+    mut new: NamedTempFile,
+    path: &Path,
+    folder: &Path,
+    bytes: &[u8],
+    options: &SaveOptions,
+) -> Result<Saved, SaveError> {
+    let expect = &options.expect;
+    let saved = Saved::new(bytes, new.as_file());
     loop {
         let turn = take_turn(path, expect)?;
         check(path, expect)?;
         let is_missing = turn.as_ref().is_some_and(|turn| turn.is_missing);
-        let lost = match is_missing {
-            true => new.persist_noclobber(path),
-            false => new.persist(path),
+        let backup = match is_missing || *expect == Expect::Missing {
+            true => None,
+            false => back_up(path, folder, options)?,
         };
-        let Err(lost) = lost else { return Ok(()) };
+        let Err(lost) = give_name(new, path, expect, is_missing) else {
+            backup.into_iter().for_each(Backup::done);
+            return Ok(saved);
+        };
         let exists = lost.error.kind() == io::ErrorKind::AlreadyExists;
         match expect {
             // Somebody else has just made it: now it is replaced.
@@ -290,7 +340,7 @@ fn publish(mut new: NamedTempFile, path: &Path, expect: &Expect) -> Result<(), S
             // Not every disk can do it without replacing.
             Expect::Anything if is_missing => {
                 let placed = lost.file.persist(path);
-                return placed.map(drop).map_err(|e| io_error(path, &e.error));
+                return placed.map(|_| saved).map_err(|e| io_error(path, &e.error));
             }
             _ if exists => return Err(exists_now(path)),
             _ => return Err(io_error(path, &lost.error)),
@@ -320,12 +370,6 @@ fn follow_links(path: &Path) -> io::Result<PathBuf> {
         }
     }
     Err(io::Error::other("too many links lead to each other"))
-}
-
-fn backup_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push("~");
-    path.with_file_name(name)
 }
 
 fn check(path: &Path, expect: &Expect) -> Result<(), SaveError> {
@@ -362,10 +406,10 @@ fn write_new(
     path: &Path,
     folder: &Path,
     bytes: &[u8],
-    expect: &Expect,
-) -> Result<FileVersion, SaveError> {
+    options: &SaveOptions,
+) -> Result<Saved, SaveError> {
     let fail = |e: io::Error| io_error(path, &e);
-    check(path, expect)?;
+    check(path, &options.expect)?;
     // Temporary files are private; a new document gets the usual
     // permissions, less what the user's mask takes away.
     let mut builder = tempfile::Builder::new();
@@ -374,9 +418,9 @@ fn write_new(
     let mut new = unfinished(folder, &mut builder).map_err(fail)?;
     new.write_all(bytes).map_err(fail)?;
     new.as_file().sync_all().map_err(fail)?;
-    publish(new, path, expect)?;
+    let saved = publish(new, path, folder, bytes, options)?;
     sync_folder(folder);
-    Ok(FileVersion::of(bytes))
+    Ok(saved)
 }
 
 /// Puts a new file in the old one's place. `None` when the new file could
@@ -386,8 +430,8 @@ fn replace(
     folder: &Path,
     bytes: &[u8],
     old: &fs::Metadata,
-    expect: &Expect,
-) -> Result<Option<FileVersion>, SaveError> {
+    options: &SaveOptions,
+) -> Result<Option<Saved>, SaveError> {
     let fail = |e: io::Error| io_error(path, &e);
     let mut new = match unfinished(folder, &mut tempfile::Builder::new()) {
         Ok(new) => new,
@@ -402,12 +446,12 @@ fn replace(
     // Windows does not replace a read-only file.
     #[cfg(windows)]
     let _ = set_writable(path, old);
-    let placed = publish(new, path, expect);
+    let placed = publish(new, path, folder, bytes, options);
     #[cfg(windows)]
     let _ = fs::set_permissions(path, old.permissions());
-    placed?;
+    let saved = placed?;
     sync_folder(folder);
-    Ok(Some(FileVersion::of(bytes)))
+    Ok(Some(saved))
 }
 
 /// Overwrites the file itself. The old contents wait beside it (or among the
@@ -416,16 +460,16 @@ fn write_in_place(
     path: &Path,
     folder: &Path,
     bytes: &[u8],
-    expect: &Expect,
+    options: &SaveOptions,
     old: &fs::Metadata,
-) -> Result<FileVersion, SaveError> {
+) -> Result<Saved, SaveError> {
     let fail = |e: io::Error| io_error(path, &e);
     let unlocked = !may_write(path, old);
     if unlocked {
         set_writable(path, old).map_err(fail)?;
     }
     let result = (|| {
-        let _turn = take_turn(path, expect)?;
+        let _turn = take_turn(path, &options.expect)?;
         let mut file = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -439,9 +483,13 @@ fn write_in_place(
             .map_err(fail)?;
         io::copy(&mut file, &mut kept).map_err(fail)?;
         kept.as_file().sync_all().map_err(fail)?;
-        check(path, expect)?;
+        check(path, &options.expect)?;
+        let backup = back_up(path, folder, options)?;
         let write = overwrite(&mut file, &mut { bytes });
-        let Err(e) = write else { return Ok(()) };
+        let Err(e) = write else {
+            backup.into_iter().for_each(Backup::done);
+            return Ok(Saved::new(bytes, &file));
+        };
         let restored = kept
             .seek(SeekFrom::Start(0))
             .and_then(|_| overwrite(&mut file, &mut kept));
@@ -463,7 +511,7 @@ fn write_in_place(
     if unlocked {
         let _ = fs::set_permissions(path, old.permissions());
     }
-    result.map(|()| FileVersion::of(bytes))
+    result
 }
 
 fn overwrite(file: &mut fs::File, from: &mut impl Read) -> io::Result<()> {
@@ -471,17 +519,6 @@ fn overwrite(file: &mut fs::File, from: &mut impl Read) -> io::Result<()> {
     file.set_len(0)?;
     io::copy(from, file)?;
     file.sync_all()
-}
-
-/// Copies the file to `to` in one step. A link at `to` is replaced, not
-/// followed.
-fn copy_beside(path: &Path, folder: &Path, to: &Path, old: &fs::Metadata) -> io::Result<()> {
-    let mut copy = unfinished(folder, &mut tempfile::Builder::new())?;
-    io::copy(&mut fs::File::open(path)?, &mut copy)?;
-    copy.as_file().set_permissions(old.permissions())?;
-    copy.as_file().sync_all()?;
-    copy.persist(to).map_err(|e| e.error)?;
-    Ok(())
 }
 
 /// Makes the change of names itself last through a power cut.
@@ -640,8 +677,8 @@ pub enum FileChange {
 
 /// Notices when another program changes a file. Checking is cheap enough for
 /// many files a second: the contents are only read again when the file's
-/// time or size changed, and a file written with the same contents counts as
-/// unchanged.
+/// time or size changed, or for the first seconds after that. A file written
+/// with the same contents counts as unchanged.
 ///
 /// It also remembers the [base](Self::base): the contents that the program's
 /// own text was made from. [`Self::save`] only replaces those, however often
@@ -665,7 +702,7 @@ impl FileWatch {
     /// too: that it appears is a change.
     pub fn new(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
-        let seen = seen(&path);
+        let seen = Seen::at(&path);
         let version = FileVersion::read(&path)?;
         Ok(Self {
             path,
@@ -705,7 +742,7 @@ impl FileWatch {
     /// Reads the file and makes what it has now the base. `None` when there is
     /// no file; then a save makes it.
     pub fn read(&mut self) -> io::Result<Option<Vec<u8>>> {
-        let seen = seen(&self.path);
+        let seen = Seen::at(&self.path);
         let bytes = match open_regular(&self.path) {
             Ok((mut file, _)) => {
                 let mut bytes = Vec::new();
@@ -729,8 +766,9 @@ impl FileWatch {
     /// What changed since the last call. Each change is told once. The base
     /// stays.
     pub fn check(&mut self) -> io::Result<Option<FileChange>> {
-        let seen = seen(&self.path);
-        if seen == self.seen && seen.is_some() == self.version.is_some() {
+        let seen = Seen::at(&self.path);
+        let is_same = seen == self.seen && seen.is_some() == self.version.is_some();
+        if is_same && !self.seen.as_ref().is_some_and(Seen::is_fresh) {
             return Ok(None);
         }
         let version = FileVersion::read(&self.path)?;
@@ -767,26 +805,128 @@ impl FileWatch {
             expect,
             ..options.clone()
         };
-        self.version = Some(save_file(&self.path, bytes, &options)?);
-        self.seen = seen(&self.path);
-        self.accept();
+        let saved = save(&self.path, bytes, &options)?;
+        self.saved(saved);
         Ok(())
+    }
+
+    /// Another program may have written the file again by now: the next check
+    /// sees that it is not the one from here.
+    fn saved(&mut self, saved: Saved) {
+        self.version = Some(saved.version);
+        self.seen = saved.seen;
+        self.accept();
     }
 }
 
-/// What changes when a file is written: its time, its length and, on Unix,
-/// which file it is.
-type Seen = (SystemTime, u64, u64);
+/// What changes when a file is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Seen {
+    time: SystemTime,
+    len: u64,
+    /// Which file it is, on Unix.
+    id: u64,
+}
 
-fn seen(path: &Path) -> Option<Seen> {
-    let meta = fs::metadata(path).ok()?;
-    #[cfg(unix)]
-    let id = std::os::unix::fs::MetadataExt::ino(&meta);
-    #[cfg(not(unix))]
-    let id = 0;
-    Some((
-        meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-        meta.len(),
-        id,
-    ))
+impl Seen {
+    fn at(path: &Path) -> Option<Self> {
+        fs::metadata(path).ok().map(|meta| Self::of(&meta))
+    }
+
+    fn of(meta: &fs::Metadata) -> Self {
+        Self {
+            time: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            len: meta.len(),
+            #[cfg(unix)]
+            id: std::os::unix::fs::MetadataExt::ino(meta),
+            #[cfg(not(unix))]
+            id: 0,
+        }
+    }
+
+    /// Whether the file is so new that another write could still get the same
+    /// time. Disks count in steps of up to two seconds.
+    fn is_fresh(&self) -> bool {
+        let now = SystemTime::now();
+        let age = now.duration_since(self.time);
+        age.unwrap_or_else(|e| e.duration()) < Duration::from_secs(3)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(expect: Expect) -> SaveOptions {
+        SaveOptions {
+            expect,
+            ..SaveOptions::default()
+        }
+    }
+
+    #[test]
+    fn a_watch_notices_who_wrote_right_after_its_own_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        let mut watch = FileWatch::new(&path).unwrap();
+        // The same length, and maybe the same time.
+        type Other = fn(&Path);
+        let others: [(Other, FileChange); 3] = [
+            (
+                |path| fs::write(path, b"theirs").unwrap(),
+                FileChange::Changed,
+            ),
+            (
+                |path| {
+                    save_file(path, b"theirs", &SaveOptions::default()).unwrap();
+                },
+                FileChange::Changed,
+            ),
+            (|path| fs::remove_file(path).unwrap(), FileChange::Removed),
+        ];
+        for (other, change) in others {
+            let saved = save(&path, b"my own", &SaveOptions::default()).unwrap();
+            other(&path);
+            watch.saved(saved);
+            assert_eq!(watch.check().unwrap(), Some(change));
+            assert_eq!(watch.check().unwrap(), None);
+            assert_eq!(watch.base(), Some(&FileVersion::of(b"my own")));
+            assert!(watch.save(b"again", &SaveOptions::default()).is_err());
+        }
+        // Nobody else, or the same contents.
+        let saved = save(&path, b"my own", &SaveOptions::default()).unwrap();
+        fs::write(&path, b"my own").unwrap();
+        watch.saved(saved);
+        assert_eq!(watch.check().unwrap(), None);
+        // A file with two names keeps its identity.
+        #[cfg(unix)]
+        {
+            fs::hard_link(&path, dir.path().join("b")).unwrap();
+            let saved = save(&path, b"my two", &SaveOptions::default()).unwrap();
+            save_file(
+                &dir.path().join("b"),
+                b"theirs",
+                &with(Expect::Version(FileVersion::of(b"my two"))),
+            )
+            .unwrap();
+            watch.saved(saved);
+            assert_eq!(watch.check().unwrap(), Some(FileChange::Changed));
+        }
+    }
+
+    #[test]
+    fn a_new_file_never_takes_the_place_of_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        // It was there, then it wasn't, and now it is again.
+        for is_missing in [false, true] {
+            fs::write(&path, b"theirs").unwrap();
+            let new = unfinished(dir.path(), &mut tempfile::Builder::new()).unwrap();
+            let lost = give_name(new, &path, &Expect::Missing, is_missing).unwrap_err();
+            assert_eq!(lost.error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&path).unwrap(), b"theirs");
+        }
+        let refused = save_file(&path, b"mine", &with(Expect::Missing)).unwrap_err();
+        assert_eq!(refused.problem, SaveProblem::Exists);
+    }
 }
