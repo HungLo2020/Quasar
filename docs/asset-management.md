@@ -238,15 +238,22 @@ let dropped = if batch.rescan {
 ```
 
 `invalidate_under` drops the cached assets that were made from these files, or from any
-file in these folders, with everything that depends on them. Its answer lists their paths.
-Loading an asset that wasn't dropped returns the same value at once, so you can also simply
-load everything you use again. Handles from before keep the old value, so replace them.
+file in these folders, with everything that depends on them. On an
+`AsyncAssetServer` it queues a task; poll the task with `try_take` to obtain the
+invalidation report. The report lists affected paths. If the request queue is
+full, retain the affected paths (or the rescan request) and retry them next frame;
+the watcher batch has already been consumed. Loading an asset that wasn't
+dropped returns the same value at once, so you can also simply load everything
+you use again. Handles from before keep the old value, so replace them.
 
 - If a folder is renamed, deleted or moved in, often only the folder is reported. So don't
   look only for the names of your files in `paths`.
 - `rescan` means that changes were missed, because there were too many at once or the system
   reported an error. Never ignore it: drop everything under the watcher's prefix, list
   folders again if you keep such lists, and try again what failed to load.
+  A delivered backend rescan indication also makes the Linux watcher re-register
+  the directory tree. When the batch reports dropped events or re-watch errors,
+  recreate the watcher if its registrations may no longer be complete.
 - If the watched folder itself was moved or deleted, `rescan` is set too. Make a new
   watcher when the folder is back.
 - On Windows the system library doesn't report when it had too many changes at once. After
