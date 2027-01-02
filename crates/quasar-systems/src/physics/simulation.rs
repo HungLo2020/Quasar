@@ -641,12 +641,17 @@ impl Simulation {
             held.extend(far.map(|(e, _)| *e));
         }
         self.hold_tied(&mut held);
-        for e in self.held.symmetric_difference(&held) {
-            let Some(entry) = self.bodies.get(e).filter(|b| b.kind == BodyKind::Dynamic) else {
+        for e in self.held.union(&held) {
+            let Some(entry) = self.bodies.get(e) else {
                 continue;
             };
-            if let Some(body) = self.world.raw_mut().bodies.get_mut(entry.handle) {
-                body.set_enabled(!held.contains(e));
+            // What doesn't fall by itself stays solid.
+            let is_on = entry.kind != BodyKind::Dynamic || !held.contains(e);
+            let bodies = &mut self.world.raw_mut().bodies;
+            if (bodies.get(entry.handle)).is_some_and(|b| b.is_enabled() != is_on)
+                && let Some(body) = bodies.get_mut(entry.handle)
+            {
+                body.set_enabled(is_on);
             }
         }
         self.held = held;

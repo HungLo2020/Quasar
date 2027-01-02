@@ -1135,6 +1135,75 @@ fn a_ship_that_docked_waits_for_the_ground_of_both() {
     near(game.at(here), Vec3::new(0.0, 80.0, 0.0), 0.05);
 }
 
+/// Two ships over ground that is never loaded, which already wait for it, and
+/// some that fall.
+fn waiting() -> (Game, [Entity; 2]) {
+    let mut game = space();
+    game.ground();
+    for _ in 0..200 {
+        game.app.update();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let at = [400.0, 402.0].map(|x| Transform::from_xyz(x, 80.0, 0.0));
+    let ships = at.map(|at| game.ship(IVec3::new(2, 1, 2), at));
+    for x in 0..8 {
+        let at = Transform::from_xyz(x as f32 * 4.0, 80.0, 0.0);
+        game.ship(IVec3::new(2, 1, 2), at);
+    }
+    game.app.run_ticks(2);
+    assert!(ships.iter().all(|e| !game.body(*e).is_enabled()));
+    (game, ships)
+}
+
+#[test]
+fn ships_that_wait_for_the_ground_can_dock() {
+    for kind in [BodyKind::Dynamic, BodyKind::Static] {
+        let (mut game, [one, other]) = waiting();
+        let station = Body {
+            kind,
+            ..Body::default()
+        };
+        let world = game.app.world_mut();
+        world.entity_mut(other).insert(station);
+        world.entity_mut(one).insert(Tie::new(other));
+        game.app.run_ticks(5);
+        near(game.at(one), Vec3::new(400.0, 80.0, 0.0), 0.05);
+        // Out of the ground's world they move on together.
+        let world = game.app.world_mut();
+        let ground = world.query_filtered::<Entity, (With<VoxelWorld>, Without<Body>)>();
+        let ground = { ground }.single(world).unwrap();
+        world.despawn(ground);
+        game.app.run_ticks(40);
+        let (a, b) = (game.at(one), game.at(other));
+        assert_eq!(a.y > 79.9, kind == BodyKind::Static, "{a}");
+        near(b - a, Vec3::X * 2.0, 0.05);
+    }
+}
+
+#[test]
+fn a_ship_that_turns_static_while_it_waits_is_solid_and_falls_later() {
+    let (mut game, [ship, _]) = waiting();
+    let turn = |game: &mut Game, kind| {
+        let body = Body {
+            kind,
+            ..Body::default()
+        };
+        game.app.world_mut().entity_mut(ship).insert(body);
+        game.app.run_ticks(2);
+    };
+    turn(&mut game, BodyKind::Static);
+    assert!(game.body(ship).is_enabled());
+    turn(&mut game, BodyKind::Dynamic);
+    assert!(!game.body(ship).is_enabled(), "it waits again");
+    turn(&mut game, BodyKind::Static);
+    let over = Transform::from_xyz(0.0, 60.0, 0.0);
+    game.app.world_mut().entity_mut(ship).insert(over);
+    turn(&mut game, BodyKind::Dynamic);
+    game.app.run_ticks(20);
+    assert!(game.body(ship).is_enabled());
+    assert!(game.at(ship).y < 59.0, "{}", game.at(ship));
+}
+
 /// Out there the ground is never loaded.
 #[test]
 fn what_is_tied_to_a_ship_waits_for_the_ground_with_it() {

@@ -16,7 +16,7 @@ use rapier::pipeline::ChannelEventCollector;
 #[cfg(feature = "dynamics")]
 use rapier::pipeline::{ContactModificationContext, ModifiableContacts, PhysicsHooks};
 #[cfg(feature = "dynamics")]
-use rapier::dynamics::{ImpulseJointHandle, RigidBody, RigidBodyHandle};
+use rapier::dynamics::{ImpulseJointHandle, JointEnabled, RigidBody, RigidBodyHandle};
 use rapier::{
     geometry::{Collider, ColliderHandle},
     pipeline::{ActiveHooks, PhysicsWorld as RapierWorld, QueryFilter},
@@ -365,6 +365,29 @@ impl PhysicsWorld {
         }
     }
 
+    /// Switches off the joints of bodies that are switched off, for one step,
+    /// and returns them. Rapier only does so when a body changes, and only
+    /// looks at that one: a joint made later counts as on, and so does one
+    /// whose other body is still off. It then panics or moves the wrong body.
+    fn idle_joints(&mut self) -> Vec<ImpulseJointHandle> {
+        let world = &mut self.inner;
+        let is_off = |body| world.bodies.get(body).is_some_and(|b| !b.is_enabled());
+        let all = world.impulse_joints.iter();
+        let idle = all.filter(|(_, joint)| match joint.data.enabled {
+            JointEnabled::Enabled => is_off(joint.body1()) || is_off(joint.body2()),
+            // The one that is on may have been switched on just now.
+            JointEnabled::DisabledByAttachedBody => is_off(joint.body1()) != is_off(joint.body2()),
+            JointEnabled::Disabled => false,
+        });
+        let idle: Vec<_> = idle.map(|(handle, _)| handle).collect();
+        for joint in &idle {
+            if let Some(joint) = world.impulse_joints.get_mut(*joint, false) {
+                joint.data.enabled = JointEnabled::Disabled;
+            }
+        }
+        idle
+    }
+
     /// How the sides of joints touch now.
     fn clear(&mut self) -> Vec<Clear> {
         use rapier::dynamics::JointAxesMask;
@@ -410,10 +433,16 @@ impl PhysicsWorld {
     pub fn step_fixed(&mut self) -> StepReport {
         self.inner.integration_parameters.dt = self.config.step.fixed_dt;
         let hooks = Hooks(self.clear());
+        let idle = self.idle_joints();
         #[cfg(feature = "events")]
         run(&mut self.inner, &hooks, &self.events.collector);
         #[cfg(not(feature = "events"))]
         run(&mut self.inner, &hooks, &());
+        for joint in idle {
+            if let Some(joint) = self.inner.impulse_joints.get_mut(joint, false) {
+                joint.data.enabled = JointEnabled::DisabledByAttachedBody;
+            }
+        }
         self.fixed_steps += 1;
         StepReport {
             steps: 1,

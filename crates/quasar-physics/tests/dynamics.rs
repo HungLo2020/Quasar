@@ -9,7 +9,8 @@ use quasar_physics::rapier2d::prelude::{
     ColliderBuilder as Collider2Builder, RigidBodyBuilder as Body2Builder, Vector as Vector2,
 };
 use quasar_physics::rapier3d::prelude::{
-    ColliderBuilder as Collider3Builder, RigidBodyBuilder as Body3Builder, Vector as Vector3,
+    ColliderBuilder as Collider3Builder, RigidBodyBuilder as Body3Builder,
+    RigidBodyHandle as Body3, Vector as Vector3,
 };
 
 #[test]
@@ -492,5 +493,152 @@ fn a_piston_as_wide_as_its_shaft_goes_in() {
         assert!(piston(0.0, aside, 3.0) < 0.1);
         let down = piston(0.1, aside, 3.0);
         assert!((3.05..3.15).contains(&down), "{aside}: {down}");
+    }
+}
+
+/// Free bodies in a row, 2 apart.
+fn row(count: usize) -> (Physics3, Vec<Body3>) {
+    let mut world = Physics3::new(World3 {
+        gravity: [0.0; 3],
+        ..Default::default()
+    })
+    .unwrap();
+    let bodies = (0..count)
+        .map(|i| {
+            let at = Vector3::new(i as f32 * 2.0, 0.0, 0.0);
+            let body = world.insert_body(Body3Builder::dynamic().translation(at));
+            world.insert_collider(Collider3Builder::cuboid(0.5, 0.5, 0.5), Some(body));
+            body
+        })
+        .collect();
+    (world, bodies)
+}
+
+/// What is fixed between two bodies that are 2 apart.
+fn rod() -> quasar_physics::rapier3d::prelude::FixedJoint {
+    quasar_physics::rapier3d::prelude::FixedJointBuilder::new()
+        .local_anchor1(Vector3::new(2.0, 0.0, 0.0))
+        .build()
+}
+
+#[test]
+fn a_joint_waits_until_both_of_its_bodies_are_on() {
+    for fixed in [false, true] {
+        let (mut world, bodies) = row(3);
+        let [a, b, other] = bodies[..] else {
+            panic!("three bodies")
+        };
+        let on = |world: &mut Physics3, body: Body3, on| {
+            world.raw_mut().bodies[body].set_enabled(on);
+        };
+        if fixed {
+            use quasar_physics::rapier3d::prelude::RigidBodyType;
+            world.raw_mut().bodies[a].set_body_type(RigidBodyType::Fixed, true);
+        }
+        on(&mut world, a, false);
+        on(&mut world, b, false);
+        world.raw_mut().bodies[other].set_linvel(Vector3::X, true);
+        world.step_fixed();
+        // Made while both are off.
+        let joint = world.insert_impulse_joint(a, b, rod());
+        let off = world.insert_impulse_joint(b, other, rod());
+        world
+            .raw_mut()
+            .impulse_joints
+            .get_mut(off, true)
+            .unwrap()
+            .data
+            .set_enabled(false);
+        world.step_fixed();
+        world.step_fixed();
+        on(&mut world, a, true);
+        for _ in 0..3 {
+            world.step_fixed();
+        }
+        assert!(
+            !world
+                .raw()
+                .impulse_joints
+                .get(joint)
+                .unwrap()
+                .data
+                .is_enabled()
+        );
+        on(&mut world, b, true);
+        world.step_fixed();
+        assert!(
+            world
+                .raw()
+                .impulse_joints
+                .get(joint)
+                .unwrap()
+                .data
+                .is_enabled()
+        );
+        // What the game switched off itself stays off.
+        assert!(
+            !world
+                .raw()
+                .impulse_joints
+                .get(off)
+                .unwrap()
+                .data
+                .is_enabled()
+        );
+        world.raw_mut().bodies[b].set_linvel(Vector3::Y * 3.0, true);
+        for _ in 0..60 {
+            world.step_fixed();
+        }
+        let at = [a, b].map(|body| world.raw().bodies[body].translation());
+        assert!((at[0].distance(at[1]) - 2.0).abs() < 0.01, "{at:?}");
+        assert_eq!(at[0].distance(Vector3::ZERO) > 0.5, !fixed, "{at:?}");
+    }
+}
+
+#[test]
+fn bodies_with_joints_can_be_switched_in_any_order() {
+    use quasar_physics::rapier3d::prelude::RigidBodyType;
+    for seed in 0..40u64 {
+        let (mut world, bodies) = row(6);
+        let mut state = seed * 7919 + 1;
+        let mut pick = |below: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % below
+        };
+        let mut joints = Vec::new();
+        for _ in 0..300 {
+            for _ in 0..pick(4) {
+                let (one, other) = (bodies[pick(6)], bodies[pick(6)]);
+                let raw = world.raw_mut();
+                match pick(6) {
+                    0 | 1 => raw.bodies[one].set_enabled(false),
+                    2 => raw.bodies[one].set_enabled(true),
+                    3 => {
+                        let kinds = [
+                            RigidBodyType::Dynamic,
+                            RigidBodyType::Fixed,
+                            RigidBodyType::KinematicPositionBased,
+                        ];
+                        raw.bodies[one].set_body_type(kinds[pick(3)], true);
+                    }
+                    4 if one != other => {
+                        joints.push(world.insert_impulse_joint(one, other, rod()));
+                    }
+                    _ if !joints.is_empty() => {
+                        world.remove_impulse_joint(joints.swap_remove(pick(joints.len())));
+                    }
+                    _ => {}
+                }
+            }
+            world.step_fixed();
+            let raw = world.raw();
+            for (_, joint) in raw.impulse_joints.iter() {
+                let both = [joint.body1(), joint.body2()];
+                let both = both.iter().all(|b| raw.bodies[*b].is_enabled());
+                assert_eq!(joint.data.is_enabled(), both, "seed {seed}");
+            }
+        }
     }
 }
