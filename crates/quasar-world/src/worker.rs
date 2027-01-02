@@ -1010,15 +1010,19 @@ mod tests {
         let all = [worker.start_flush(), worker.start_flush()];
         assert!(take(&worker).contains("full"));
         began.recv().unwrap();
-        end.send(true).unwrap();
-        // One that is not kept, because it can never work.
-        worker.save_with("l", Cell::column(1, 1), || panic!("no bytes"));
-        let bad = worker.start_flush();
+        // The two share a sync, or have one each.
         end.send(true).unwrap();
         end.send(true).unwrap();
         for sync in all {
             assert!(worker.end_flush(sync).unwrap_err().contains("full"));
         }
+        // The second may have tried it again, and told of it again.
+        worker.take_errors();
+        worker.forget_failed();
+        // One that is not kept, because it can never work.
+        worker.save_with("l", Cell::column(1, 1), || panic!("no bytes"));
+        let bad = worker.start_flush();
+        end.send(true).unwrap();
         assert!(worker.end_flush(bad).unwrap_err().contains("no bytes"));
         worker.take_errors();
         worker.forget_failed();
