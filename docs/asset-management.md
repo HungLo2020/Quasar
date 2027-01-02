@@ -251,11 +251,11 @@ you use again. Handles from before keep the old value, so replace them.
 - `rescan` means that changes were missed, because there were too many at once or the system
   reported an error. Never ignore it: drop everything under the watcher's prefix, list
   folders again if you keep such lists, and try again what failed to load.
-  A delivered backend rescan indication also makes the Linux watcher re-register
-  the directory tree. When the batch reports dropped events or re-watch errors,
-  recreate the watcher if its registrations may no longer be complete.
-- If the watched folder itself was moved or deleted, `rescan` is set too. Make a new
-  watcher when the folder is back.
+- On Linux the watcher then also watches all folders again. If that fails, `errors` says so
+  once, and the watcher tries again every second while you poll it.
+- If the watched folder itself was moved or deleted, `rescan` is set too. On Linux the
+  watcher goes on when the folder is back, and sets `rescan` again. On other systems make a
+  new watcher.
 - On Windows the system library doesn't report when it had too many changes at once. After
   replacing very many files there, call `invalidate_under` yourself.
 

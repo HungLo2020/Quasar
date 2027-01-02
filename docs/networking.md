@@ -419,20 +419,38 @@ type. When `max_waiting` decoded inbox entries are waiting for you, the driver
 stops taking packets from the connection. With a TCP stream, the separate read
 buffer eventually fills and flow control slows the other side.
 
-The inbox limit counts entries, not the bytes allocated by a decoded value.
-The stream's read and write buffer limits do not cover the driver's outgoing
-command queue. A successful `send` queues work and gives it a sequence number;
-it does not mean that the transport accepted it or the peer processed it.
-Use `written`, `waiting`, `stats` and the connection's closed/error state to
-track progress. Applications that produce large streams of data should manage
-their own outstanding work rather than queue the whole stream at once.
+`max_waiting_bytes` is the same limit in bytes. It counts packets as they were
+received, not what your function made of them.
+
+A successful `send` queues a packet and gives it a number. It does not mean that the
+transport accepted it or the other side processed it. `written` is the number of the last
+packet that was written, and `unwritten_bytes` is how much is still waiting, from the
+driver's queue to the socket. Nothing is refused, so if you have much to send, such as a
+world, keep the rest yourself and send it in a later frame:
+
+<!-- sample:
+use quasar_replicate::{DriverConfig, PacketLinkConfig, StreamDriver, packet_link_pair};
+let (link, _other) = packet_link_pair((), PacketLinkConfig::default());
+let driver = StreamDriver::spawn(link, DriverConfig::default())?;
+let mut chunks = std::collections::VecDeque::from([vec![0u8; 100]]); -->
+```rust
+// Each frame:
+while driver.unwritten_bytes() < 1 << 20 {
+    let Some(chunk) = chunks.pop_front() else { break };
+    driver.send(chunk)?;
+}
+```
+
+A thread that only produces packets can sleep in `wait_written(max_bytes, timeout)`
+instead. Stay below the stream's `max_write_buffer` (16 MiB unless you change it): a
+connection with more unsent bytes is closed.
 
 `packet_link_pair` connects two ends in the same process with the same functions
 and no framing, compression or encryption, optionally with simulated latency.
-Write your code against the `Connection` trait and it works with both. The
-local link does not enforce the TCP buffer limits: if the receiver stops taking
-packets, the packets stay in the link. A driver inbox cap alone does not bound
-that link's queued data.
+Write your code against the `Connection` trait and it works with both. A link has no
+buffer limits: if the receiver stops taking packets, they stay in the link. They count as
+unwritten until the other side takes them, so the loop above works here too. Without a
+driver, such as for a link in a `StreamServer`, look at `stats().write_backlog`.
 
 `close` requests graceful closure, allowing previously flushed data to go out;
 dropping the driver requests closure without waiting for its worker. If the
