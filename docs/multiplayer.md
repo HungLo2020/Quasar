@@ -245,8 +245,8 @@ commands.entity(docked).insert(LeastDelay);
 ```
 
 Everything below it in the hierarchy comes along. Independently replicated connected
-bodies, such as trailers and docked ships, need the component too: a physics tie does not
-automatically propagate the marker. Remove it when the player lets go. Both transitions
+bodies, such as trailers, docked ships and other players on board, need the component too:
+a physics tie does not automatically propagate the marker. Remove it when the player lets go. Both transitions
 blend over at least ten client ticks; larger clock differences can take longer.
 
 This reduces interpolation delay, not network latency or input round-trip time. It is
