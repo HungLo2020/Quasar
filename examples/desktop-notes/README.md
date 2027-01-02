@@ -18,9 +18,9 @@ one folder; without it notes and settings go in the usual per-user folders.
 
 ## What it demonstrates
 
-- A window that sleeps: no frames while nothing changes, and one for each blink
-  of the caret (`AppConfig::for_program`, `Ui::next_change`). It draws only when
-  the picture differs from the one on screen.
+- An event-driven window: it waits for input, OS events and scheduled changes
+  such as a blinking caret (`AppConfig::for_program`, `Ui::next_change`).
+  It requests redraw when the picture differs or the window needs drawing.
 - The desktop's dark or light look, accent colour and fonts, followed while it
   runs, or a look chosen by the person.
 - The desktop's file pickers, answered in advance in the tests.
