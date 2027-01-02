@@ -110,8 +110,20 @@ fn start() -> Result<(), Error> {
     let settings_file = paths.config.join("settings.json");
     let settings: Settings = read_json(&settings_file)?.unwrap_or_default();
     let mut app = App::new(paths.data.join("notes"), settings.clone())?;
+    // A script has to know when a command did not do its work; a window shows
+    // it.
+    let mut failed = false;
+    let mut check = |app: &mut App, command: &str| {
+        if args.headless
+            && let Some(problem) = app.take_failure()
+        {
+            eprintln!("desktop-notes: {command}: {problem}");
+            failed = true;
+        }
+    };
     if !args.files.is_empty() {
         app.import(&args.files);
+        check(&mut app, "open");
     }
     for command in &args.commands {
         if !app.act(command) {
@@ -119,6 +131,7 @@ fn start() -> Result<(), Error> {
         }
         // A scripted picker answers at once.
         app.answer();
+        check(&mut app, command);
     }
     if args.headless {
         println!("{}", app.status);
@@ -133,7 +146,10 @@ fn start() -> Result<(), Error> {
         if app.settings != settings {
             write_json(&settings_file, &app.settings)?;
         }
-        return Ok(());
+        return match failed {
+            true => Err("not every command did its work".into()),
+            false => Ok(()),
+        };
     }
     #[cfg(feature = "desktop")]
     {

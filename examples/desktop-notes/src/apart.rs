@@ -1,7 +1,8 @@
 //! A note in a window of its own. What is written there is kept apart from
 //! the note until it is saved, so closing the window asks about it first.
 use crate::app::{button, stack};
-use crate::notes::Note;
+use crate::notes::{Note, is_conflict};
+use quasar_storage::SaveError;
 use quasar_ui::{
     ActionId, Anchor, Color, Command, Commands, Edges, Layer, LayoutItem, Length, NodeId,
     NodeStyle, Rect, StackDirection, TextMeasure, TextStyle, Theme, Ui, UiEvent, UiFrame, UiInput,
@@ -27,7 +28,7 @@ pub struct NoteWindow {
     pub text: String,
     pub changed: bool,
     /// Why the text could not be saved.
-    pub problem: Option<String>,
+    pub problem: Option<SaveError>,
     /// Asks whether to save before closing.
     asking: bool,
     ui: Ui,
@@ -92,8 +93,13 @@ impl NoteWindow {
         self.wish.take()
     }
 
+    /// Whether the next save writes over what another program has saved.
+    pub fn saves_over(&self) -> bool {
+        self.problem.as_ref().is_some_and(is_conflict)
+    }
+
     /// The text is in the note's file, or it is not and this is why.
-    pub fn saved(&mut self, result: Result<(), String>) {
+    pub fn saved(&mut self, result: Result<(), SaveError>) {
         self.changed = result.is_err();
         self.problem = result.err();
         self.asking = false;
@@ -118,7 +124,9 @@ impl NoteWindow {
                     self.text.clone_from(text);
                     self.ui.set_edited(*id, false);
                     self.changed = true;
-                    self.problem = None;
+                    if !self.problem.as_ref().is_some_and(is_conflict) {
+                        self.problem = None;
+                    }
                     self.stale = true;
                 }
                 UiEvent::Pressed(SAVE) => self.wish = Some(Wish::Save),
@@ -203,7 +211,11 @@ impl NoteWindow {
         let wide = LayoutItem::size(Length::Fill, Length::Auto);
         let status = Widget::shortened_label(UiText::literal(status), TextStyle::Dim, 1);
         ui.add_child(bar, status, wide)?;
-        let save = ui.add_child(bar, button("Save", SAVE), LayoutItem::auto())?;
+        let save = match self.problem.as_ref().is_some_and(is_conflict) {
+            true => "Save anyway",
+            false => "Save",
+        };
+        let save = ui.add_child(bar, button(save, SAVE), LayoutItem::auto())?;
         ui.set_enabled(save, self.changed)?;
 
         if self.asking {
@@ -214,6 +226,10 @@ impl NoteWindow {
 
     fn build_question(&mut self, theme: &Theme) -> UiResult<()> {
         let title = format!("Save \"{}\" before closing?", self.title());
+        let save = match self.saves_over() {
+            true => "Save anyway",
+            false => "Save",
+        };
         let ui = &mut self.ui;
         // It covers the window, so nothing behind it can be pressed.
         let shade = Widget::Panel {
@@ -238,7 +254,7 @@ impl NoteWindow {
         let row = ui.add_child(sheet, row, wide)?;
         ui.set_style(row, Some(NodeStyle::transparent()))?;
         for (text, action, key) in [
-            ("Save", SAVE_AND_CLOSE, "save and close"),
+            (save, SAVE_AND_CLOSE, "save and close"),
             ("Don't save", DISCARD, "discard"),
             ("Cancel", CANCEL, "cancel"),
         ] {

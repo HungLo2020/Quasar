@@ -45,7 +45,10 @@ checks on `main`, which also refreshes the build caches and never releases.
 
 `tools/full_checks.py` has the steps in sections: feature combinations, tests in X11
 windows, tests and examples on Mesa's software Vulkan and OpenGL, benchmarks and
-budgets, and the docs. The workflow runs them in these parallel jobs:
+budgets, and the docs. The steps in windows are about X11, and each says which X server
+it had. They never run on Wayland, not even when you start them in a Wayland session.
+For that, run `tools/wayland_window_smoke.py` on a KDE desktop. The workflow runs the
+steps in these parallel jobs:
 
 | Job | Command |
 |---|---|

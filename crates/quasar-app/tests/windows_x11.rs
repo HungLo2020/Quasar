@@ -62,6 +62,8 @@ mod x11 {
             if !ready {
                 return Ok(Flow::Continue);
             }
+            let x11 = context.window.unwrap().portal_parent();
+            assert!(x11.is_some(), "the window is not on X11");
             self.step += 1;
             let first = self.keys.first().copied();
             let window = first.and_then(|key| context.secondary_window(key));

@@ -16,6 +16,10 @@ cargo run -p desktop-notes -- --folder /tmp/notes --screenshot /tmp/notes.png --
 gives the same commands from the command line. `--folder` keeps everything in
 one folder; without it notes and settings go in the usual per-user folders.
 
+With `--headless`, a command that doesn't do its work, such as a save without permission, is
+named on standard error, and the program ends with status 1. You can use it while the window is
+open: both check each file before they write it. The window shows new notes after its next start.
+
 ## What it demonstrates
 
 - An event-driven window: it waits for input, OS events and scheduled changes
@@ -24,7 +28,10 @@ one folder; without it notes and settings go in the usual per-user folders.
 - The desktop's dark or light look, accent colour and fonts, followed while it
   runs, or a look chosen by the person.
 - The desktop's file pickers, answered in advance in the tests.
-- Files dropped on the window become notes.
+- Files dropped on the window become notes, and the notes' folder opens in the file manager.
+- Saving that loses nothing: a new note never takes a name that exists by now, and when
+  another program changed a file, the person chooses between the two texts. Quitting with a
+  note that can't be saved asks first.
 - One window: starting it again with a file opens the file in the window that is
   already there and brings it forward.
 - Icons on buttons, menu items and labels, and a window icon from an SVG.

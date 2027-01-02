@@ -1,10 +1,11 @@
 # quasar-desktop
 
 Desktop integration for programs made with [Quasar](../../README.md): the user's
-theme settings, native file dialogs, and a single running instance.
+theme settings, native file dialogs, opening files and links in other programs, and a single
+running instance.
 
 ```rust
-use quasar_desktop::{Appearance, Claim, Launch, PickKind, PickRequest, Picker, SingleInstance};
+use quasar_desktop::{Appearance, Claim, Launch, Opener, PickKind, PickRequest, Picker, SingleInstance};
 
 // Dark or light, and the accent color.
 let dark = Appearance::read().dark_or(true);
@@ -15,6 +16,9 @@ let mut pick = Picker::system().ask(request, || { /* wake the window */ });
 if let Some(answer) = pick.take() {
     println!("{answer:?}");
 }
+
+// A link in the browser, or a folder in the file manager.
+Opener::system().open_link("https://example.org")?;
 
 // A second launch hands its files to the first and ends.
 match SingleInstance::claim("org.example.notes", &Launch::current())? {

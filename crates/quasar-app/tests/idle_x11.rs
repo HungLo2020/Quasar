@@ -50,6 +50,8 @@ mod x11 {
                             handle.wake();
                         }
                     });
+                    let x11 = context.window.unwrap().portal_parent();
+                    assert!(x11.is_some(), "the window is not on X11");
                     self.frames = 0;
                     self.renders = 0;
                     self.step = Step::Quiet(receive);

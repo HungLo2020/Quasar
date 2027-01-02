@@ -491,6 +491,16 @@ impl Application for Window {
 }
 
 impl DesktopApplication for Window {
+    /// The button in the title bar saves too, and asks when that fails.
+    fn close_requested(&mut self, context: &mut AppContext<'_>) -> Result<bool, Error> {
+        self.app.act("quit");
+        if let (true, Some(window)) = (self.app.quit, context.window) {
+            self.remember(window)?;
+        }
+        context.wake_after(Duration::ZERO);
+        Ok(self.app.quit)
+    }
+
     fn resumed(&mut self, context: &mut AppContext<'_>) -> Result<(), Error> {
         self.open(context)
     }
@@ -593,13 +603,6 @@ impl DesktopApplication for Window {
             WindowEvent::ThemeChanged(_) => {
                 if let (Some(window), Some(watch)) = (context.window, &self.watch) {
                     self.look(window, watch.now());
-                }
-            }
-            // The button in the title bar saves too.
-            WindowEvent::CloseRequested => {
-                self.app.act("quit");
-                if let Some(window) = context.window {
-                    self.remember(window)?;
                 }
             }
             _ => {}

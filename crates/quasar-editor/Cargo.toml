@@ -77,6 +77,7 @@ gui = [
     "quasar-text-view/render-2d",
     "quasar-ui/text-render2d",
     "dep:quasar-app",
+    "dep:quasar-desktop",
     "quasar-app/desktop",
     # Screen readers see the workbench (AccessKit).
     "quasar-app/accesskit",
@@ -140,6 +141,7 @@ quasar-render-graph = { workspace = true, optional = true }
 quasar-render-3d = { workspace = true, optional = true, features = ["native"] }
 quasar-shader-graph = { workspace = true, optional = true }
 quasar-components = { workspace = true, optional = true }
+quasar-desktop = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-tilemap = { workspace = true, optional = true }
 quasar-audio = { workspace = true, optional = true }

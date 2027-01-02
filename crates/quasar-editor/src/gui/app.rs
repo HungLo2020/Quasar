@@ -527,7 +527,7 @@ impl Application for WorkbenchApp {
             );
             quit |= out.quit;
             if let Some(page) = out.page
-                && let Err(e) = open_page(&page)
+                && let Err(e) = quasar_desktop::Opener::system().open_link(&page)
             {
                 self.bench.set_status(format!("{page}: {e}"));
             }
@@ -785,18 +785,6 @@ fn window_title(editor: &Editor, project: &Option<String>) -> String {
         Some(name) => format!("{star}{scene} - {name} - Quasar Editor"),
         None => format!("{star}{scene} - Quasar Editor"),
     }
-}
-
-/// Shows a web page in the person's browser.
-fn open_page(page: &str) -> Result<(), String> {
-    let (program, args): (&str, &[&str]) = if cfg!(windows) {
-        ("cmd", &["/c", "start", ""])
-    } else if cfg!(target_os = "macos") {
-        ("open", &[])
-    } else {
-        ("xdg-open", &[])
-    };
-    detached(std::process::Command::new(program).args(args).arg(page))
 }
 
 /// Opens the launcher, to open or make another project beside this one.

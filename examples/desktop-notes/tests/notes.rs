@@ -1,6 +1,6 @@
 //! The whole program without a window.
 use desktop_notes::app::{App, Look, Settings};
-use quasar_desktop::{Appearance, ColorScheme, Picker};
+use quasar_desktop::{Appearance, ColorScheme, Opener, Picker};
 use quasar_input::{InputState, Key, KeyState};
 use quasar_ui::{
     MonospaceMeasure, PaintCommand, Rect, UiBindings, UiInput, Vec2, from_frame_input,
@@ -225,6 +225,197 @@ fn keys_and_the_menu_do_the_same() {
     assert_eq!(app.notes.list.len(), 1);
 }
 
+fn press_key(app: &mut App, key: &str) {
+    let ui = app.ui_mut();
+    let button = ui.node_with_key(key).unwrap_or_else(|| panic!("no {key}"));
+    ui.focus(Some(button));
+    let input = UiInput {
+        activate: true,
+        ..UiInput::default()
+    };
+    frame(app, input);
+}
+
+/// Puts a folder where a note's file will go, which fails for every user.
+fn block(folder: &Path, file: &str) {
+    let _ = std::fs::remove_file(folder.join(file));
+    std::fs::create_dir(folder.join(file)).unwrap();
+}
+
+#[test]
+fn quitting_asks_about_notes_that_could_not_be_saved() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = |name: &str| folder.path().join(name);
+    let mut app = app(folder.path());
+    for text in ["One", "Two", "Three"] {
+        app.act("new");
+        app.act(&format!("write {text}"));
+    }
+    app.act("save");
+    assert_eq!(app.take_failure(), None);
+    for (index, text) in ["select 0", "select 1", "select 2"].iter().enumerate() {
+        app.act(text);
+        app.act(&format!("write  {index}"));
+    }
+    // The one in the middle fails, the others are saved all the same.
+    block(folder.path(), "note-002.txt");
+    app.act("select 1");
+    app.act("quit");
+    assert!(!app.quit);
+    assert!(app.take_failure().is_some());
+    assert_eq!(
+        std::fs::read_to_string(file("note-003.txt")).unwrap(),
+        "Three 2"
+    );
+    assert_eq!(app.notes.list[1].text, "Two 1");
+    let changed: Vec<_> = app.notes.list.iter().map(|note| note.changed).collect();
+    assert_eq!(changed, [false, true, false]);
+    frame(&mut app, UiInput::default());
+    assert!(find(&app, "1 note is not saved. Quit anyway?").is_some());
+
+    // Cancel, by button or with Escape, goes on with the text.
+    press_key(&mut app, "ask stay");
+    assert!(app.ui().modal().is_none() && !app.quit);
+    app.act("quit");
+    frame(&mut app, UiInput::default());
+    let escape = UiInput {
+        cancel: true,
+        ..UiInput::default()
+    };
+    frame(&mut app, escape);
+    assert!(app.ui().modal().is_none() && !app.quit);
+
+    // Try again fails again, and works once the trouble is gone.
+    app.act("quit");
+    frame(&mut app, UiInput::default());
+    press_key(&mut app, "ask quit");
+    assert!(!app.quit && app.ui().modal().is_some());
+    std::fs::remove_dir(file("note-002.txt")).unwrap();
+    std::fs::write(file("note-002.txt"), "Two").unwrap();
+    press_key(&mut app, "ask quit");
+    assert!(app.quit);
+    assert_eq!(
+        std::fs::read_to_string(file("note-002.txt")).unwrap(),
+        "Two 1"
+    );
+
+    // Or the text is given up.
+    let mut app = self::app(folder.path());
+    app.act("write !");
+    block(folder.path(), "note-001.txt");
+    app.act("quit");
+    frame(&mut app, UiInput::default());
+    press_key(&mut app, "ask leave");
+    assert!(app.quit);
+}
+
+#[test]
+fn a_file_that_someone_else_changed_is_not_written_over() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = |name: &str| folder.path().join(name);
+    let read = |name: &str| std::fs::read_to_string(file(name)).unwrap();
+    let mut app = app(folder.path());
+    app.act("new");
+    app.act("write Mine");
+    // Somebody takes the name first.
+    std::fs::write(file("note-001.txt"), "Theirs").unwrap();
+    app.act("save");
+    assert_eq!(app.take_failure(), None);
+    assert_eq!(
+        (&*read("note-001.txt"), &*read("note-002.txt")),
+        ("Theirs", "Mine")
+    );
+
+    // Somebody changes the file: both texts stay until the person chooses.
+    for keep in [true, false] {
+        std::fs::write(file("note-002.txt"), "Other").unwrap();
+        app.act("write !");
+        app.act("save");
+        assert!(app.take_failure().is_some());
+        assert_eq!(read("note-002.txt"), "Other");
+        assert!(app.notes.list[0].text.ends_with('!'));
+        frame(&mut app, UiInput::default());
+        press_key(
+            &mut app,
+            if keep {
+                "conflict mine"
+            } else {
+                "conflict theirs"
+            },
+        );
+        let kept = if keep { "Mine!" } else { "Other" };
+        assert_eq!(
+            (&*read("note-002.txt"), &*app.notes.list[0].text),
+            (kept, kept)
+        );
+        assert!(!app.notes.list[0].changed && app.notes.list[0].problem.is_none());
+    }
+
+    // It is not deleted either, and one that is gone can come back.
+    std::fs::write(file("note-002.txt"), "New").unwrap();
+    app.act("delete");
+    assert!(app.take_failure().is_some());
+    assert_eq!(read("note-002.txt"), "New");
+    std::fs::remove_file(file("note-002.txt")).unwrap();
+    app.act("write ?");
+    app.act("save");
+    assert!(app.take_failure().is_some() && !file("note-002.txt").exists());
+    app.act("mine");
+    assert_eq!(read("note-002.txt"), "Other?");
+    std::fs::remove_file(file("note-002.txt")).unwrap();
+    app.act("theirs");
+    assert!(app.notes.list.is_empty() && app.selected.is_none());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_read_only_file_is_replaced_only_when_asked() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("note-001.txt");
+    std::fs::write(&file, "Keep").unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o444)).unwrap();
+    let mut app = app(folder.path());
+    app.act("write  this");
+    app.act("save");
+    // Nothing is read-only for root.
+    if app.take_failure().is_some() {
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Keep");
+        app.act("mine");
+    }
+    assert_eq!(app.take_failure(), None);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Keep this");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_script_that_cannot_save_fails() {
+    let folder = tempfile::tempdir().unwrap();
+    let run = |commands: &[&str]| {
+        let mut program = std::process::Command::new(env!("CARGO_BIN_EXE_desktop-notes"));
+        program.args(["--headless", "--folder"]).arg(folder.path());
+        for command in commands {
+            program.args(["--do", command]);
+        }
+        program.output().unwrap()
+    };
+    let notes = folder.path().join("notes");
+    assert!(run(&["new", "write One", "quit"]).status.success());
+    assert!(notes.join("note-001.txt").exists());
+    std::fs::remove_dir_all(&notes).unwrap();
+    // A link that leads nowhere: nothing to read there, and no folder to make.
+    std::os::unix::fs::symlink(folder.path().join("gone"), &notes).unwrap();
+    for command in ["save", "quit"] {
+        let output = run(&["new", "write Two", command]);
+        assert!(!output.status.success());
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            said.contains(&format!("{command}: Could not save")),
+            "{said}"
+        );
+    }
+}
+
 /// One frame of a note's own window. Returns whether it closes.
 fn apart(app: &mut App, input: UiInput) -> bool {
     let theme = app.theme();
@@ -313,4 +504,38 @@ fn a_note_in_its_own_window_asks_before_its_text_is_lost() {
     apart(&mut app, typed(" Yes"));
     app.act("quit");
     assert_eq!(on_disk(), "Tea!! Yes");
+
+    // It can't be saved: the program goes on, and the window keeps its text.
+    let mut app = self::app(folder.path());
+    app.act("window");
+    apart(&mut app, typed("?"));
+    std::fs::write(folder.path().join("note-001.txt"), "Coffee").unwrap();
+    app.act("quit");
+    assert!(!app.quit);
+    assert_eq!(app.apart[0].text, "Tea!! Yes?");
+    assert_eq!(app.notes.list[0].text, "Tea!! Yes");
+    app.act("stay");
+    // Saving once more in the window is a choice.
+    app.apart[0].act("save");
+    apart(&mut app, UiInput::default());
+    assert_eq!(on_disk(), "Tea!! Yes?");
+    app.act("quit");
+    assert!(app.quit);
+}
+
+#[test]
+fn the_folder_opens_in_the_file_manager() {
+    let folder = tempfile::tempdir().unwrap();
+    let notes = folder.path().join("notes");
+    let mut app = app(&notes);
+    app.opener = Opener::recorded();
+    // There is none before the first note is saved.
+    app.act("folder");
+    assert!(app.take_failure().is_some());
+    app.act("new");
+    app.act("save");
+    frame(&mut app, UiInput::default());
+    click(&mut app, "File");
+    click(&mut app, "Show the folder");
+    assert_eq!(app.opener.opened(), [notes.display().to_string()]);
 }

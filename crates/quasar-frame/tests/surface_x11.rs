@@ -66,6 +66,8 @@ mod x11 {
         type Error = GraphicsError;
 
         fn setup(&mut self, context: &mut AppContext<'_>) -> GraphicsResult<()> {
+            let x11 = context.window.unwrap().portal_parent();
+            assert!(x11.is_some(), "the window is not on X11");
             let window = context.window.unwrap().shared_native();
             let (width, height) = context.size;
             self.surface = Some(FrameSurface::for_window(window, width, height)?);

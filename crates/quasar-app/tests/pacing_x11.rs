@@ -32,6 +32,8 @@ mod x11 {
         type Error = std::convert::Infallible;
 
         fn setup(&mut self, context: &mut AppContext<'_>) -> Result<(), Self::Error> {
+            let x11 = context.window.unwrap().portal_parent();
+            assert!(x11.is_some(), "the window is not on X11");
             // Something happens all the time.
             let handle = context.wake_handle();
             std::thread::spawn(move || {

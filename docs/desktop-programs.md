@@ -22,6 +22,7 @@ library](ui.md) for widgets. The other parts are separate crates, and features o
 | Icons | `quasar-icons` | `icons` |
 | Covers and thumbnails | `quasar-pictures` | `pictures` |
 | Saving documents, standard folders | `quasar-storage` | `storage` |
+| Opening files and links | `quasar-desktop` | `desktop-services` |
 | Running other programs | `quasar-process` | `process` |
 | A text editor or a terminal | [Text editors and terminals](text-editors.md) | |
 
@@ -351,6 +352,10 @@ owner and symbolic links are kept. `SaveOptions` can keep a backup (`notes.txt~`
 and replace a file that is marked read-only. `save_file` does a single save without
 a `FileWatch`.
 
+Quitting saves too, and that can fail. Save in `close_requested`, and return `false` when
+something could not be saved, so that the window stays and you can ask. In the same way, a
+command line that could not save should end with an error. Desktop Notes does both.
+
 ### Large files in pieces
 
 `NewFile` takes contents that don't fit in memory, such as an export or a backup. The
@@ -388,6 +393,32 @@ syncs through this API; a directory sync failure that is reported returns `NotDu
 after publication, not `NotPlaced`. Retry with `left.sync()` rather than rewriting the
 file. These are filesystem durability barriers, not a guarantee against every storage
 device or power failure.
+
+## Opening files and links
+
+`Opener` opens a folder in the file manager, a picture in the viewer or a link in the
+browser, whichever programs the user has chosen:
+
+<!-- sample:
+use std::path::Path; let save_folder = Path::new("."); -->
+```rust
+use quasar_desktop::Opener;
+
+let opener = Opener::system();
+opener.open_path(save_folder)?;
+opener.open_link("https://example.org")?;
+```
+
+`open_path` fails if nothing is there, and `open_link` if the text isn't a link. `Ok` means
+that the system accepted the request, not that a window has appeared. Each call can take up
+to a quarter of a second per program it tries.
+
+It opens whatever you pass. Opening a program runs it, and a link can start other programs
+than the browser. For links from other people, allow only `https:` and ask first.
+
+In tests, `Opener::recorded()` opens nothing, and `opened()` lists what it was asked for. This
+was tested on Linux with a stand-in for `xdg-open`. The code for Windows and macOS has only been
+compiled.
 
 ## Running other programs
 

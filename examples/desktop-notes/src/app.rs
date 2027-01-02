@@ -1,8 +1,9 @@
 //! The program without its window: state, commands and interface.
 use crate::apart::{NoteWindow, Wish};
-use crate::notes::Notes;
-use quasar_desktop::{Appearance, Pick, PickKind, PickRequest, Picker};
+use crate::notes::{Note, Notes, is_conflict};
+use quasar_desktop::{Appearance, Opener, Pick, PickKind, PickRequest, Picker};
 use quasar_input::KeyLayout;
+use quasar_storage::{SaveError, SaveOptions, SaveProblem, save_file};
 use quasar_ui::menu::{Menu, MenuBar, MenuEvent, MenuItem};
 use quasar_ui::{
     ActionId, Anchor, Color, Command, Commands, Edges, Icon, Layer, LayoutItem, Length, NodeId,
@@ -65,9 +66,14 @@ pub struct App {
     /// The last thing that happened, at the bottom of the window.
     pub status: String,
     pub quit: bool,
+    /// Why the last command did not do its work.
+    failure: Option<String>,
+    /// Asks what to do with notes that could not be saved before quitting.
+    asking: bool,
     /// Files held over the window.
     hovering: usize,
     pub picker: Picker,
+    pub opener: Opener,
     appearance: Appearance,
     pick: Option<(Asked, Pick)>,
     /// Called from another thread when a picker is answered.
@@ -102,8 +108,11 @@ impl App {
             settings,
             status: String::new(),
             quit: false,
+            failure: None,
+            asking: false,
             hovering: 0,
             picker: Picker::system(),
+            opener: Opener::system(),
             appearance: Appearance::default(),
             pick: None,
             wake: Arc::new(|| {}),
@@ -148,12 +157,15 @@ impl App {
     }
 
     /// Does one command, as the menu, a button, a shortcut or a script line
-    /// would. Returns whether there is such a command.
+    /// would. Returns whether there is such a command. Whether it worked is in
+    /// [`App::take_failure`].
     pub fn act(&mut self, command: &str) -> bool {
         let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
         let number = rest.trim().parse::<usize>().ok();
         self.stale = true;
         self.status.clear();
+        self.failure = None;
+        self.asking = false;
         match (name, number) {
             ("new", _) => {
                 let text = number.and_then(|i| TEMPLATES.get(i)).map_or("", |t| t.2);
@@ -177,6 +189,26 @@ impl App {
                 note.changed = true;
             }
             ("save", _) => self.save(),
+            // Of two versions of a note, the one here or the one in its file.
+            ("mine" | "theirs", _) => {
+                let Some(index) = self.selected.filter(|_| !self.is_apart()) else {
+                    return false;
+                };
+                if name == "mine" {
+                    let note = &self.notes.list[index];
+                    let (id, text) = (note.id, note.text.clone());
+                    match self.notes.save_text(id, &text, true) {
+                        Ok(()) => self.status = "Saved this text".into(),
+                        Err(error) => self.fail(format!("Could not save: {error}")),
+                    }
+                } else {
+                    match self.notes.read_again(index) {
+                        Ok(()) => self.status = "Took what the file has".into(),
+                        Err(error) => self.fail(format!("Could not read the file: {error}")),
+                    }
+                    self.select_near(index);
+                }
+            }
             ("undo" | "redo", _) => {
                 let Some(editor) = self.editor else {
                     return true;
@@ -205,10 +237,9 @@ impl App {
                 };
                 match self.notes.delete(index) {
                     Ok(()) => self.status = "Note deleted".into(),
-                    Err(error) => self.status = format!("Could not delete the note: {error}"),
+                    Err(error) => self.fail(format!("Could not delete the note: {error}")),
                 }
-                let left = self.notes.list.len();
-                self.selected = left.checked_sub(1).map(|last| index.min(last));
+                self.select_near(index);
             }
             ("open", _) => {
                 let request = PickRequest::new(PickKind::OpenFile)
@@ -226,6 +257,12 @@ impl App {
                     self.ask(Asked::Export, request);
                 }
             }
+            // In the file manager.
+            ("folder", _) => {
+                if let Err(error) = self.opener.open_path(self.notes.folder()) {
+                    self.fail(format!("Could not show the folder: {error}"));
+                }
+            }
             ("look", _) => {
                 self.settings.look = match rest {
                     "dark" => Look::Dark,
@@ -240,12 +277,14 @@ impl App {
             ("size", Some(size)) => self.settings.text_size = (size as f64).clamp(8.0, 40.0),
             ("settings", _) => self.settings.settings_open = !self.settings.settings_open,
             ("quit", _) => {
-                for window in std::mem::take(&mut self.apart) {
-                    self.take_back(&window);
-                }
+                self.save_apart();
                 self.save();
-                self.quit = true;
+                // With text that is saved nowhere, the person decides.
+                self.asking = self.unsaved() > 0;
+                self.quit = !self.asking;
             }
+            ("leave", _) => self.quit = true,
+            ("stay", _) => self.to_editor = true,
             _ => return false,
         }
         true
@@ -268,7 +307,10 @@ impl App {
             }
         }
         self.status = match (problem, files) {
-            (Some(problem), _) => problem,
+            (Some(problem), _) => {
+                self.failure = Some(problem.clone());
+                problem
+            }
             (None, [file]) => format!("Opened {}", name(file)),
             (None, _) => format!("Opened {opened} files"),
         };
@@ -313,9 +355,10 @@ impl App {
             window.changed = false;
             return true;
         }
-        let saved = self.notes.save_text(note, &window.text);
+        let over = window.saves_over();
+        let saved = self.notes.save_text(note, &window.text, over);
         let worked = saved.is_ok();
-        window.saved(saved.map_err(|error| error.to_string()));
+        window.saved(saved);
         worked && wish == Wish::SaveAndClose
     }
 
@@ -331,12 +374,62 @@ impl App {
     }
 
     fn save(&mut self) {
-        self.status = match self.notes.save() {
-            Ok(0) => "Nothing to save".into(),
-            Ok(1) => "Saved 1 note".into(),
-            Ok(count) => format!("Saved {count} notes"),
-            Err(error) => format!("Could not save: {error}"),
-        };
+        let saved = self.notes.save();
+        let problems: Vec<_> = self.problems().collect();
+        match (&problems[..], saved) {
+            ([], 0) => self.status = "Nothing to save".into(),
+            ([], 1) => self.status = "Saved 1 note".into(),
+            ([], count) => self.status = format!("Saved {count} notes"),
+            ([first], _) => self.fail(format!("Could not save: {first}")),
+            ([first, more @ ..], _) => {
+                let text = format!("Could not save: {first} (and {} more)", more.len());
+                self.fail(text);
+            }
+        }
+    }
+
+    /// Saves what was written in the notes' own windows. What fails stays there.
+    fn save_apart(&mut self) {
+        for window in self.apart.iter_mut().filter(|window| window.changed) {
+            let saved = self.notes.save_text(window.note, &window.text, false);
+            window.saved(saved);
+        }
+    }
+
+    /// Why notes could not be saved, here and in windows of their own.
+    fn problems(&self) -> impl Iterator<Item = String> {
+        let notes = self.not_saved().filter_map(|note| note.problem.as_ref());
+        let windows = self.apart.iter().filter(|window| window.changed);
+        let windows = windows.filter_map(|window| window.problem.as_ref());
+        notes.chain(windows).map(ToString::to_string)
+    }
+
+    /// The changed notes, without those in windows of their own.
+    fn not_saved(&self) -> impl Iterator<Item = &Note> {
+        let is_apart = |note: &Note| self.apart.iter().any(|window| window.note == note.id);
+        let changed = self.notes.list.iter().filter(|note| note.changed);
+        changed.filter(move |note| !is_apart(note))
+    }
+
+    /// How many notes have text that is in no file.
+    fn unsaved(&self) -> usize {
+        self.not_saved().count() + self.apart.iter().filter(|window| window.changed).count()
+    }
+
+    fn fail(&mut self, problem: String) {
+        self.status.clone_from(&problem);
+        self.failure = Some(problem);
+    }
+
+    /// Why the last command did not do its work, for a script.
+    pub fn take_failure(&mut self) -> Option<String> {
+        self.failure.take()
+    }
+
+    /// Selects the note at `index`, or the last one.
+    fn select_near(&mut self, index: usize) {
+        let last = self.notes.list.len().checked_sub(1);
+        self.selected = last.map(|last| index.min(last));
     }
 
     fn ask(&mut self, asked: Asked, request: PickRequest) {
@@ -360,7 +453,7 @@ impl App {
         let file = match answer {
             Ok(files) => files.into_iter().next(),
             Err(error) => {
-                self.status = error.to_string();
+                self.fail(error.to_string());
                 return;
             }
         };
@@ -369,18 +462,18 @@ impl App {
         };
         match asked {
             Asked::Import => self.import(&[file]),
-            Asked::Export => {
-                self.status = match self.export(&file) {
-                    Ok(()) => format!("Saved a copy as {}", name(&file)),
-                    Err(error) => format!("{}: {error}", name(&file)),
-                };
-            }
+            Asked::Export => match self.export(&file) {
+                Ok(()) => self.status = format!("Saved a copy as {}", name(&file)),
+                Err(error) => self.fail(format!("Could not save a copy: {error}")),
+            },
         }
     }
 
-    fn export(&self, file: &Path) -> std::io::Result<()> {
+    /// The picker asked before it gave the name of a file that exists.
+    fn export(&self, file: &Path) -> Result<(), SaveError> {
         let note = self.selected.and_then(|i| self.notes.list.get(i));
-        std::fs::write(file, note.map_or("", |note| &note.text))
+        let text = note.map_or("", |note| &note.text);
+        save_file(file, text.as_bytes(), &SaveOptions::default()).map(drop)
     }
 
     /// One frame: takes the input and brings the interface up to date.
@@ -461,6 +554,9 @@ impl App {
                     self.settings.settings_open = value.as_bool().unwrap_or(false);
                 }
             }
+            UiEvent::Cancelled if self.asking => {
+                self.act("stay");
+            }
             _ => {}
         }
     }
@@ -494,7 +590,7 @@ impl App {
         let clipboard = old.replace_clipboard(Box::<quasar_ui::MemoryClipboard>::default());
         self.ui.set_clipboard(clipboard);
         self.ui.set_caret_blink(Some(1.0));
-        if std::mem::take(&mut self.to_editor) && self.editor.is_some() {
+        if std::mem::take(&mut self.to_editor) && self.editor.is_some() && !self.asking {
             self.ui.focus(self.editor);
         }
         self.ui.layout(viewport, scale, Edges::ZERO, measure);
@@ -527,7 +623,7 @@ impl App {
                 item.margin = Edges::all(20.0);
                 self.ui.add_child(body, label, item)?;
             }
-            Some(index) => self.build_editor(body, index)?,
+            Some(index) => self.build_editor(body, index, theme)?,
             None => self.build_start(body)?,
         }
         let status = self.panel(
@@ -554,6 +650,86 @@ impl App {
         let label = Widget::shortened_label(UiText::literal(text), TextStyle::Dim, 1);
         self.ui
             .add_child(status, label, LayoutItem::size(Length::Fill, Length::Auto))?;
+        if self.asking {
+            self.build_question(theme)?;
+        }
+        Ok(())
+    }
+
+    /// Quitting would lose text: what to do with it.
+    fn build_question(&mut self, theme: &Theme) -> UiResult<()> {
+        // It covers the window, so nothing behind it can be pressed.
+        let shade = self
+            .ui
+            .add_root(absolute(), LayoutItem::fill(), Layer::Overlay, true);
+        self.ui.set_modal(Some(shade));
+        let dark = NodeStyle::filled(Color::rgba(0, 0, 0, 130));
+        self.ui.set_style(shade, Some(dark))?;
+        let size = LayoutItem::size(Length::fixed(460.0), Length::Auto);
+        let sheet = stack(StackDirection::Vertical, 12.0, 18.0);
+        let sheet = self
+            .ui
+            .add_child(shade, sheet, size.with_anchor(Anchor::Center))?;
+        let style = NodeStyle::filled(theme.panel).with_radius(8.0);
+        let style = style.with_border(1.0, theme.dim_text);
+        self.ui.set_style(sheet, Some(style))?;
+        let wide = LayoutItem::size(Length::Fill, Length::Auto);
+        let title = match self.unsaved() {
+            1 => "1 note is not saved. Quit anyway?".to_owned(),
+            count => format!("{count} notes are not saved. Quit anyway?"),
+        };
+        let title = Widget::label(UiText::literal(title), TextStyle::Body);
+        self.ui.add_child(sheet, title, wide)?;
+        let problems: Vec<String> = self.problems().take(4).collect();
+        for problem in problems {
+            let problem = Widget::shortened_label(UiText::literal(problem), TextStyle::Dim, 2);
+            self.ui.add_child(sheet, problem, wide)?;
+        }
+        let row = stack(StackDirection::Horizontal, 8.0, 0.0);
+        let row = self.panel(sheet, row, wide, None)?;
+        for (text, command) in [
+            ("Try again", "quit"),
+            ("Quit without saving", "leave"),
+            ("Cancel", "stay"),
+        ] {
+            let action = self.action(command);
+            let text = UiText::literal(text);
+            let button = Widget::Button { text, action };
+            let id = self.ui.add_child(row, button, LayoutItem::auto())?;
+            self.ui.set_key(id, Some(format!("ask {command}")))?;
+        }
+        Ok(())
+    }
+
+    /// Another program changed the file of the open note: which text to keep.
+    fn build_conflict(
+        &mut self,
+        page: NodeId,
+        problem: SaveProblem,
+        theme: &Theme,
+    ) -> UiResult<()> {
+        let bar = self.panel(
+            page,
+            stack(StackDirection::Horizontal, 8.0, 6.0),
+            LayoutItem::size(Length::Fill, Length::fixed(42.0)),
+            Some(theme.panel_alt),
+        )?;
+        let problem = match problem {
+            SaveProblem::Removed => "The file of this note was deleted.",
+            SaveProblem::ReadOnly => "The file of this note is read-only.",
+            _ => "Another program changed this note.",
+        };
+        let mut wide = LayoutItem::size(Length::Fill, Length::Auto);
+        wide.margin = Edges::new(4.0, 6.0, 4.0, 0.0);
+        let problem = Widget::shortened_label(UiText::literal(problem), TextStyle::Body, 1);
+        self.ui.add_child(bar, problem, wide)?;
+        for (text, command) in [("Keep this text", "mine"), ("Use the file's", "theirs")] {
+            let action = self.action(command);
+            let text = UiText::literal(text);
+            let button = Widget::Button { text, action };
+            let id = self.ui.add_child(bar, button, LayoutItem::auto())?;
+            self.ui.set_key(id, Some(format!("conflict {command}")))?;
+        }
         Ok(())
     }
 
@@ -595,6 +771,7 @@ impl App {
                     MenuItem::new("Open a file…", "open").icon("open"),
                     MenuItem::new("Save all", "save").icon("save"),
                     MenuItem::new("Save a copy…", "export").enabled(open),
+                    MenuItem::new("Show the folder", "folder"),
                     MenuItem::new("Delete note", "delete")
                         .icon("delete")
                         .enabled(open)
@@ -789,8 +966,15 @@ impl App {
         self.ui.set_icon(label, Some(Icon::new(icon)))
     }
 
-    fn build_editor(&mut self, body: NodeId, index: usize) -> UiResult<()> {
-        let text = self.notes.list[index].text.clone();
+    fn build_editor(&mut self, body: NodeId, index: usize, theme: &Theme) -> UiResult<()> {
+        let page = stack(StackDirection::Vertical, 0.0, 0.0);
+        let page = self.panel(body, page, LayoutItem::fill(), None)?;
+        let note = &self.notes.list[index];
+        let text = note.text.clone();
+        let problem = note.problem.as_ref().filter(|error| is_conflict(error));
+        if let Some(problem) = problem.map(|error| error.problem) {
+            self.build_conflict(page, problem, theme)?;
+        }
         let end = text.chars().count();
         let area = Widget::TextArea {
             text,
@@ -803,7 +987,7 @@ impl App {
         };
         let mut item = LayoutItem::fill();
         item.margin = Edges::all(10.0);
-        let editor = self.ui.add_child(body, area, item)?;
+        let editor = self.ui.add_child(page, area, item)?;
         self.ui.set_key(editor, self.editor_key())?;
         self.ui
             .set_text_size(editor, Some(self.settings.text_size as f32))?;

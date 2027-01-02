@@ -780,13 +780,23 @@ def prepare(script: str) -> tuple[str | None, str]:
     )
     if "xvfb-run" not in script or shutil.which("xvfb-run"):
         return script, ""
+    # These steps are about X11. A desktop that runs Wayland only has no server
+    # for them.
     # A forced X11 scale factor is only meaningful on Xvfb's unmanaged display;
     # a desktop window manager constrains the scaled resizes it checks.
     if "WINIT_X11_SCALE_FACTOR" in script:
         return None, "needs xvfb-run"
-    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+    if os.environ.get("DISPLAY"):
         return script.replace("xvfb-run -a ", ""), ""
-    return None, "no display"
+    return None, "needs xvfb-run or an X server"
+
+
+def x11_only(script: str) -> dict[str, str] | None:
+    """The environment of a step: one about X11 doesn't see the Wayland session
+    it was started from, which windows would prefer, also under xvfb-run."""
+    if "xvfb-run" not in script:
+        return None
+    return {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET")}
 
 
 def main() -> int:
@@ -846,8 +856,12 @@ def main() -> int:
                 skipped.append(f"{name}: {label} ({reason})")
                 print(f"== skip ({reason}) {name}: {label}", flush=True)
                 continue
-            print(f"== {name}: {label}", flush=True)
-            result = subprocess.run(["bash", "-euo", "pipefail", "-c", runnable], cwd=ROOT)
+            x11 = ""
+            if "xvfb-run" in script:
+                x11 = " (X11, Xvfb)" if "xvfb-run" in runnable else f" (X11, {os.environ['DISPLAY']})"
+            print(f"== {name}: {label}{x11}", flush=True)
+            command = ["bash", "-euo", "pipefail", "-c", runnable]
+            result = subprocess.run(command, cwd=ROOT, env=x11_only(script))
             if result.returncode != 0:
                 failed.append(f"{name}: {label}")
                 print(f"!! failed ({result.returncode}): {name}: {label}", flush=True)
