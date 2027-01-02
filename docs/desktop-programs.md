@@ -317,8 +317,8 @@ opened from Finder don't reach a program that is already running.
 
 ## Saving documents
 
-`write_json` is enough for your own settings. For the user's files, use `FileWatch`,
-which doesn't overwrite changes made by another program:
+`write_json` is enough for your own settings. For the user's files, `FileWatch`
+can detect external changes and save against the last observed contents:
 
 <!-- sample:
 let path = std::path::Path::new("a.txt"); let new_text: Vec<u8> = todo!(); -->
@@ -330,9 +330,11 @@ let text = std::fs::read(path)?;
 
 // About once a second, or when the window gets the focus:
 if file.check()?.is_some() {
-    // Another program changed or deleted the file: load it again or ask.
+    // Another program changed or deleted the file. Resolve that change before
+    // allowing an ordinary save; merely checking updates the watch's version.
 }
 
+// On a save action, only after any pending change has been resolved:
 match file.save(&new_text, &SaveOptions::default()) {
     Ok(()) => {}
     Err(e) if e.problem == SaveProblem::Changed => {
@@ -342,8 +344,16 @@ match file.save(&new_text, &SaveOptions::default()) {
 }
 ```
 
-A failed save, for example on a full disk (`SaveProblem::DiskFull`), leaves the old
-contents. `free_space(path)` returns how many bytes are left, so you can warn earlier.
+Keep the document's editing baseline separate from its latest observed file version if you
+continue polling while a conflict decision is pending. Otherwise, block ordinary saves after
+`check()` reports a change until the editor reloads the file or the user chooses to keep their
+text. `save_file` with `Expect::Version` can use the version of the bytes the editor actually
+loaded, independently of the watch. The version comparison immediately precedes publication,
+but is not an atomic compare-and-swap against another simultaneous writer. Use application-
+level writer coordination if you need that guarantee between cooperating processes.
+
+A failed save, for example on a full disk (`SaveProblem::DiskFull`), normally leaves the old
+contents; this is not a transactional guarantee for all in-place or multi-file writes. `free_space(path)` returns how many bytes are left, so you can warn earlier.
 A program that is killed while saving can leave a `.saving-*.tmp` file behind.
 `remove_unfinished_saves(folder)` deletes those that no running program is writing.
 
