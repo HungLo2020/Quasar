@@ -355,22 +355,28 @@ you answer with one of these:
 `set_base` is for a draft from the last run, which was made from older contents.
 `save_file` does a single save without a `FileWatch`. Its `Expect` says what it may replace.
 
-Saves of one file wait for each other, also those of other programs that use
-`quasar_storage`. When two of them saw the same contents, one is saved and the other gets
-`SaveProblem::Changed`. If another program holds the file for over two seconds, the save
-fails with `SaveProblem::Busy`; try again later. Other programs don't wait for yours. If
-one of them writes in the moment between the last check and the save, its text is lost, and
-no check can prevent that. Nor do saves wait for other computers on a shared folder.
+Expected-version saves of a file by cooperating `quasar_storage` callers coordinate final
+publication on the same computer, where file locks are supported. When two writers expect
+the same contents and one changes them, the other gets `SaveProblem::Changed`. If a writer
+holds the turn for over two seconds, a careful save fails with `SaveProblem::Busy`; try
+again later. `Expect::Anything` (including `overwrite`) may proceed after that timeout.
+Other programs that don't use this coordination, other computers on a shared folder and
+filesystems without supported locks do not provide this isolation. The expected-version
+check cannot make their overlapping writes atomic.
 
-A failed save, for example on a full disk (`SaveProblem::DiskFull`), leaves the old
-contents. Only a file with several hard links has to be written in place; if the computer
-stops in the middle of that, the old contents are beside it in a file called `.before-` and
-something. `free_space(path)` returns how many bytes are left, so you can warn earlier.
+The ordinary atomic replacement path stages new bytes before replacing the file. A file
+with several hard links, or one that cannot be replaced while preserving its metadata,
+may instead be written in place. The writer keeps a `.before-*` copy in the destination
+folder or a temporary directory while doing so. That recovery copy is not a guarantee
+against every crash or multi-file publication failure. `free_space(path)` returns how many
+bytes are left, so you can warn earlier.
 A program that is killed while saving can leave a `.saving-*.tmp` file behind.
 `remove_unfinished_saves(folder)` deletes those that no running program is writing.
 
-Permissions, owner and links are kept. `SaveOptions` can keep a backup (`notes.txt~`)
-and replace a file that is marked read-only.
+Permissions, owner and links are kept where supported. `SaveOptions` can keep a backup
+(`notes.txt~`) and replace a file that is marked read-only. The optional backup is prepared
+before the final publication check; it is not an independently versioned transaction with
+the primary. Keep separate recovery copies for documents edited by multiple programs.
 
 Quitting saves too, and that can fail. Save in `close_requested`, and return `false` when
 something could not be saved, so that the window stays and you can ask. In the same way, a

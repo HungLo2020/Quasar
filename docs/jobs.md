@@ -203,3 +203,10 @@ it short.
 `JobPool::manual()` has no threads. `run_next` runs one job on the calling thread and
 `run_all` runs all that are ready. `metrics()` counts jobs that are queued, running,
 finished and failed. The `diagnostics` feature logs them ([logging](diagnostics.md)).
+
+A successful `spawn` on a manual pool only queues work; it does not start an executor.
+When worker creation fails, return the error or choose a deliberately driven fallback.
+Do not substitute a manual pool for a background service that only polls results, such
+as a file loader or network task. Nor should a frame drain slow or unbounded I/O jobs just
+to make that fallback progress. Scoped or bounded deterministic work can use a manual
+pool explicitly.
