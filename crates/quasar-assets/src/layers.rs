@@ -125,6 +125,18 @@ pub struct AssetCopy {
     pub bytes: Vec<u8>,
 }
 
+/// What came of reading one layer's file, for a merge that goes on without
+/// the copies that can't be read.
+#[derive(Debug)]
+pub struct CopyResult {
+    /// The layer's name (the source's, outside a stack).
+    pub layer: String,
+    /// The name of the source in the layer, such as its folder.
+    pub source: String,
+    /// The file, or why it can't be read.
+    pub bytes: Result<Vec<u8>, AssetError>,
+}
+
 /// Resource packs: several sources stacked under one mount. Reads come from
 /// the highest layer that has the file, so a pack overrides individual
 /// files of the layers below it. A layer can also [hide](Layer::hide) files

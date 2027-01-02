@@ -176,6 +176,12 @@ fn load_dialogue() -> Result<(), AssetError> {
   there were no visible copies; a failed read returns an error for the entire
   operation, not a partial list. The limited form bounds each copy, not their total.
   Do not treat a read error as equivalent to an empty stack.
+- `LoadContext::each_copy` and `AssetServer::read_each` go on when a copy can't be read.
+  They return the same copies in the same order, each with its layer, its source and
+  either its bytes or the error, so one broken pack doesn't take the translations of the
+  others with it. Report the errors, since nothing else does. A loader for such files
+  returns true from `reads_copies`. Otherwise the server reads the highest copy first, and
+  the load fails if that one is broken.
 - `register_named` and `load_named` keep several configurations of one loader apart.
 - To change a loader's settings, register it again. What it had loaded is dropped from the
   cache, with everything that depends on it, and the next `load` uses the new settings.
