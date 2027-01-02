@@ -1,4 +1,4 @@
-use crate::{AssetCopy, AssetError, AssetErrorKind, AssetPath, AssetServer};
+use crate::{AssetCopy, AssetError, AssetErrorKind, AssetPath, AssetServer, CopyResult};
 use std::{cell::RefCell, collections::BTreeSet, ops::Deref};
 
 /// Raw bytes loaded through a mount. Useful for small embedded assets and as a
@@ -135,6 +135,15 @@ impl<'a> LoadContext<'a> {
         self.watch(self.path, true);
         server.read_all_limited(self.path, max_bytes)
     }
+    /// [`copies`](Self::copies) that goes on when one can't be read: see
+    /// [`AssetServer::read_each`]. If the highest copy can't be read, the
+    /// asset still fails before its loader runs, unless the loader
+    /// [reads the copies itself](AssetLoader::reads_copies).
+    pub fn each_copy(&self, max_bytes: usize) -> Result<Vec<CopyResult>, AssetError> {
+        let server = self.server()?;
+        self.watch(self.path, true);
+        server.read_each(self.path, max_bytes)
+    }
     /// Like [`copies`](Self::copies), for a dependency next to this asset.
     /// Empty if no layer has it.
     pub fn copies_relative(
@@ -146,6 +155,22 @@ impl<'a> LoadContext<'a> {
         let server = self.server()?;
         self.watch(&path, true);
         let copies = server.read_all_limited(&path, max_bytes)?;
+        if !copies.is_empty() && path != *self.path {
+            self.reads.borrow_mut().insert(path.clone());
+        }
+        Ok((path, copies))
+    }
+    /// Like [`each_copy`](Self::each_copy), for a dependency next to this
+    /// asset. Empty if no layer has it.
+    pub fn each_copy_relative(
+        &self,
+        relative: &str,
+        max_bytes: usize,
+    ) -> Result<(AssetPath, Vec<CopyResult>), AssetError> {
+        let path = self.path.resolve_relative(relative)?;
+        let server = self.server()?;
+        self.watch(&path, true);
+        let copies = server.read_each(&path, max_bytes)?;
         if !copies.is_empty() && path != *self.path {
             self.reads.borrow_mut().insert(path.clone());
         }
@@ -212,6 +237,15 @@ pub trait AssetLoader: Send + Sync + 'static {
     fn max_source_bytes(&self) -> usize {
         usize::MAX
     }
+    /// True for a loader that merges all layers' copies and gets them itself,
+    /// with [`LoadContext::each_copy`] or [`LoadContext::copies`]. The
+    /// highest copy is then not read before, so it may be broken, and
+    /// [`LoadContext::bytes`] is empty.
+    /// [`max_source_bytes`](Self::max_source_bytes) doesn't apply, and the
+    /// cache only knows the size from [`Asset::memory_size`].
+    fn reads_copies(&self) -> bool {
+        false
+    }
     fn load(&self, context: &LoadContext<'_>) -> Result<Self::Asset, AssetError>;
 }
 
@@ -226,6 +260,7 @@ pub(crate) trait ErasedLoader: Send + Sync {
     fn load(&self, context: &LoadContext<'_>) -> Result<ErasedAsset, AssetError>;
     fn schema_version(&self) -> u32;
     fn max_source_bytes(&self) -> usize;
+    fn reads_copies(&self) -> bool;
 }
 
 impl<L: AssetLoader> ErasedLoader for L {
@@ -246,5 +281,8 @@ impl<L: AssetLoader> ErasedLoader for L {
     }
     fn max_source_bytes(&self) -> usize {
         AssetLoader::max_source_bytes(self)
+    }
+    fn reads_copies(&self) -> bool {
+        AssetLoader::reads_copies(self)
     }
 }

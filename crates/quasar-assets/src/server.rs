@@ -1,6 +1,6 @@
 use crate::{
-    AssetCopy, AssetError, AssetErrorKind, AssetLoader, AssetPath, AssetSource, ErasedLoader,
-    LayeredSource, LoadContext, SharedSource,
+    AssetCopy, AssetError, AssetErrorKind, AssetLoader, AssetPath, AssetSource, CopyResult,
+    ErasedLoader, LayeredSource, LoadContext, SharedSource,
     layers::{Found, copies},
     loader::Watched,
 };
@@ -479,7 +479,9 @@ impl AssetServer {
     /// lists. Copies hidden by a higher layer are left out. Empty if no layer
     /// has the path. Without a stack at its mount there is at most one copy.
     pub fn read_all(&self, path: impl AsRef<str>) -> Result<Vec<AssetCopy>, AssetError> {
-        self.copies_with(&AssetPath::parse(path)?, |source, path| source.read(path))
+        let path = AssetPath::parse(path)?;
+        let all = self.each_copy(&path, |source, path| source.read(path))?;
+        all.map(whole).collect()
     }
     /// [`read_all`](Self::read_all) with a size limit for each copy.
     pub fn read_all_limited(
@@ -487,26 +489,39 @@ impl AssetServer {
         path: impl AsRef<str>,
         max_bytes: usize,
     ) -> Result<Vec<AssetCopy>, AssetError> {
-        self.copies_with(&AssetPath::parse(path)?, |source, path| {
-            source.read_limited(path, max_bytes)
-        })
+        let path = AssetPath::parse(path)?;
+        let all = self.each_copy(&path, |source, path| source.read_limited(path, max_bytes))?;
+        all.map(whole).collect()
     }
-    fn copies_with(
+    /// [`read_all_limited`](Self::read_all_limited) that goes on when a copy
+    /// can't be read or is too large, and says so in that copy's place: one
+    /// broken pack need not take the others with it. Copies that a higher
+    /// layer hides and layers without the path are left out, as there. Fails
+    /// only if the path is invalid or no mount covers it.
+    pub fn read_each(
+        &self,
+        path: impl AsRef<str>,
+        max_bytes: usize,
+    ) -> Result<Vec<CopyResult>, AssetError> {
+        let path = AssetPath::parse(path)?;
+        let all = self.each_copy(&path, |source, path| source.read_limited(path, max_bytes))?;
+        Ok(all.collect())
+    }
+    /// Reads the copies one by one, lowest layer first.
+    fn each_copy(
         &self,
         path: &AssetPath,
         read: impl Fn(&SharedSource, &AssetPath) -> Result<Vec<u8>, AssetError>,
-    ) -> Result<Vec<AssetCopy>, AssetError> {
+    ) -> Result<impl Iterator<Item = CopyResult>, AssetError> {
         let (mount, relative) = covering(&self.mounts, path)
             .ok_or_else(|| AssetError::at(AssetErrorKind::NotMounted, path, NOT_COVERED))?;
         let mut found = Vec::new();
         copies(&mount.source, None, &relative, false, &mut found);
-        let copy = |found: &Found<'_>| {
-            Ok(AssetCopy {
-                layer: found.layer.to_owned(),
-                bytes: read(found.source, &relative)?,
-            })
-        };
-        found.iter().rev().map(copy).collect()
+        Ok(found.into_iter().rev().map(move |found| CopyResult {
+            layer: found.layer.to_owned(),
+            source: found.source.name().to_owned(),
+            bytes: read(found.source, &relative),
+        }))
     }
     /// The files under `folder` (`""`: everywhere), with those of its
     /// sub-folders if `recursive`: what [`exists`](Self::exists) of all
@@ -672,7 +687,17 @@ impl AssetServer {
         }
         let (source, relative) = self.resolve(&path)?;
         let source_name = source.name().to_owned();
-        let bytes = source.read_limited(&relative, loader.max_source_bytes())?;
+        let bytes = if !loader.reads_copies() {
+            source.read_limited(&relative, loader.max_source_bytes())?
+        } else if source.exists(&relative) {
+            Vec::new()
+        } else {
+            return Err(AssetError::at(
+                AssetErrorKind::NotFound,
+                &path,
+                "no layer has this file",
+            ));
+        };
         let context = LoadContext::new(&path, &bytes, &source_name, loader.schema_version())
             .with_server(self);
         let mut loaded = loader.load(&context)?;
@@ -1011,6 +1036,14 @@ impl AssetServer {
             self.cache.remove(&candidate);
         }
     }
+}
+
+/// A copy that has to be readable.
+fn whole(copy: CopyResult) -> Result<AssetCopy, AssetError> {
+    Ok(AssetCopy {
+        layer: copy.layer,
+        bytes: copy.bytes?,
+    })
 }
 
 const NOT_COVERED: &str = "no mount covers this path";

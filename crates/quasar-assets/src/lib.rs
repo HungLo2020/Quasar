@@ -71,7 +71,7 @@ pub use error::{AssetError, AssetErrorKind};
 pub use files::{AssetCache, AssetFiles, Cached, ReadAhead, Seen};
 #[cfg(feature = "hot-reload")]
 pub use hot_reload::{AssetWatcher, WatchBatch, watchers_for_server};
-pub use layers::{AssetCopy, Layer, LayeredSource};
+pub use layers::{AssetCopy, CopyResult, Layer, LayeredSource};
 pub use loader::{Asset, AssetLoader, Bytes, BytesLoader, LoadContext};
 pub use path::{AssetPath, StableId};
 pub use server::{AssetId, AssetServer, CacheBudget, CacheStats, Handle, InvalidationReport};

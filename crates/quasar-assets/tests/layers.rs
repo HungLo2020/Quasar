@@ -291,6 +291,101 @@ impl AssetLoader for MergeLoader {
     }
 }
 
+/// A merged file that goes on without the broken copies.
+struct LenientLoader;
+impl AssetLoader for LenientLoader {
+    type Asset = Merged;
+    fn reads_copies(&self) -> bool {
+        true
+    }
+    fn load(&self, context: &LoadContext<'_>) -> Result<Merged, AssetError> {
+        assert!(context.bytes().is_empty());
+        let (_, extra) = context.each_copy_relative("extra.json", 8)?;
+        let all = context.each_copy(8)?.into_iter().chain(extra);
+        let lines = all.map(|copy| match copy.bytes {
+            Ok(bytes) => text(&bytes).to_owned(),
+            Err(error) => format!("{}: {:?}", copy.layer, error.kind()),
+        });
+        Ok(Merged(lines.collect()))
+    }
+}
+
+#[test]
+fn a_merge_can_go_on_without_broken_copies() {
+    let file = |name: &str, text: &str| -> Arc<dyn AssetSource> {
+        let mut source = MemorySource::new(format!("{name} source"));
+        source.insert("lang/en.json", text).unwrap();
+        Arc::new(source)
+    };
+    let mods = LayeredSource::from_layers(
+        "mods",
+        [
+            Layer::new("m1", file("m1", "m1")),
+            Layer::new("m2", file("m2", "far too long")),
+        ],
+    );
+    let stack = |top: &str| {
+        LayeredSource::from_layers(
+            "game",
+            [
+                Layer::new("hidden", file("hidden", "far too long")),
+                Layer::new("base", file("base", "base"))
+                    .hide("lang/**")
+                    .unwrap(),
+                Layer::new("none", source("none", &["x"])),
+                Layer::new("mods", Arc::new(mods.clone())),
+                Layer::new("top", file("top", top)),
+            ],
+        )
+    };
+    let mut server = AssetServer::new();
+    server.register(LenientLoader);
+    server
+        .mount("game", Arc::new(stack("far too long")))
+        .unwrap();
+    server.mount("", file("other", "other")).unwrap();
+
+    let all = server.read_each("game/lang/en.json", 8).unwrap();
+    let said: Vec<_> = all
+        .iter()
+        .map(|copy| {
+            let bytes = copy.bytes.as_ref().map(|bytes| text(bytes));
+            (&*copy.layer, &*copy.source, bytes.map_err(AssetError::kind))
+        })
+        .collect();
+    let long = Err(AssetErrorKind::Budget);
+    assert_eq!(
+        said,
+        [
+            ("base", "base source", Ok("base")),
+            ("m1", "m1 source", Ok("m1")),
+            ("m2", "m2 source", long),
+            ("top", "top source", long),
+        ]
+    );
+    // The strict one still fails as a whole.
+    let strict = server.read_all_limited("game/lang/en.json", 8);
+    assert_eq!(strict.unwrap_err().kind(), AssetErrorKind::Budget);
+    assert!(server.read_each("game/nothing", 8).unwrap().is_empty());
+    assert_eq!(server.read_each("lang/en.json", 8).unwrap().len(), 1);
+    assert!(server.read_each("../x", 8).is_err());
+
+    let broken = server.load::<LenientLoader>("game/lang/en.json").unwrap();
+    assert_eq!(broken.0, ["base", "m1", "m2: Budget", "top: Budget"]);
+    let missing = server.load::<LenientLoader>("game/lang/de.json");
+    assert_eq!(missing.err().unwrap().kind(), AssetErrorKind::NotFound);
+
+    // A repaired copy counts, and so does one that wasn't there.
+    server.remount("game", Arc::new(stack("top"))).unwrap();
+    let fixed = server.load::<LenientLoader>("game/lang/en.json").unwrap();
+    assert_eq!(fixed.0, ["base", "m1", "m2: Budget", "top"]);
+    let mut stack = stack("top");
+    stack.push("extra", source("more", &["lang/extra.json"]));
+    server.remount("game", Arc::new(stack)).unwrap();
+    let more = server.load::<LenientLoader>("game/lang/en.json").unwrap();
+    assert_eq!(more.0.last().unwrap(), "more");
+}
+
 /// A texture with an optional file next to it.
 struct Texture(String);
 impl Asset for Texture {}
