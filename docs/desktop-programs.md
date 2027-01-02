@@ -25,13 +25,17 @@ library](ui.md) for widgets. The other parts are separate crates, and features o
 | Running other programs | `quasar-process` | `process` |
 | A text editor or a terminal | [Text editors and terminals](text-editors.md) | |
 
-**Linux is the tested platform.** The code for Windows and macOS compiles, but the
-features on this page have not been run there.
+**Linux is the primary runtime test platform.** The automated desktop checks include
+X11 windows under Xvfb and headless application tests. These do not establish native
+Wayland compositor behavior. Windows and macOS have compile checks, not equivalent
+runtime coverage. See [platform verification](getting-started.md#platforms-and-toolchains).
 
 ## Sleeping while idle
 
-Start from `AppConfig::for_program`. It draws only when you ask and sleeps while
-nothing happens, so an open window uses no CPU:
+Start from `AppConfig::for_program`. Its event-driven loop waits when idle and
+redraws on request instead of running a continuous game frame loop. OS events, timers
+and background tasks can still wake it; this reduces idle work rather than promising
+zero CPU use for the whole process:
 
 <!-- sample:
 use std::time::Duration; let mut shown = Vec::new(); let measure: &quasar_ui::ShapedTextMeasure = todo!();
@@ -54,9 +58,10 @@ background thread has something to show, call `wake` on a handle from
 `context.wake_handle()`. The samples below use that a lot.
 
 A window needs Vulkan or OpenGL on Linux, Direct3D 12 on Windows or Metal on macOS.
-Mesa's software renderer is fast enough for a program like this. If there is
-nothing to draw with, `FrameSurface::for_window` returns an error that says what to
-install. Show it to the user.
+A compatible Mesa software adapter can render without a physical GPU, but availability
+and performance depend on the platform and workload. Headless application tests do
+not establish working window presentation. If there is no suitable adapter,
+`FrameSurface::for_window` returns an error; show it to the user.
 
 ## Standard folders
 
