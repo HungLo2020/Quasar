@@ -20,7 +20,8 @@ quasar-storage = { git = "https://github.com/HungLo2020/Quasar" }
   the folders of a game that keeps everything in its own directory.
 - `slots` keeps saved games in slots, with older copies in case the newest is damaged.
 - `save_file` and `FileWatch` save the user's own documents. They keep permissions and
-  links, and notice when another program changed the file.
+  links, and notice when another program changed the file. Two programs that save at the
+  same time don't overwrite each other.
 - `FileSaver` does the same on a thread of its own, so that no frame waits for the disk.
 - `NewFile` is for a file that arrives in pieces: it appears once it is complete.
   `finish_with` can refuse to replace another file, and make sure that the name survives

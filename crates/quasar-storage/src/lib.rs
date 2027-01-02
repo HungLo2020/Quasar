@@ -6,6 +6,7 @@ mod program;
 mod save;
 mod saver;
 pub mod slots;
+mod turn;
 pub use disk::{free_space, remove_unfinished_saves};
 pub use new_file::{FinishError, FinishOptions, NewFile, NotDurable};
 pub use program::ProgramPaths;

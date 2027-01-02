@@ -105,9 +105,10 @@ impl Notes {
 
     /// Writes the changed notes and returns how many it saved. One that fails
     /// keeps its text and has a [`Note::problem`]; the others are saved all the
-    /// same.
-    pub fn save(&mut self) -> usize {
+    /// same. Notes for which `elsewhere` is true have newer text there.
+    pub fn save(&mut self, elsewhere: impl Fn(&Note) -> bool) -> usize {
         let changed = self.list.iter_mut().filter(|note| note.changed);
+        let changed = changed.filter(|note| !elsewhere(note));
         let saved = changed.map(|note| {
             let text = note.text.clone();
             write(&self.folder, note, text, false)

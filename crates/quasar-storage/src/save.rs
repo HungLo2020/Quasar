@@ -2,6 +2,7 @@
 //! file stays what it was (permissions, owner, links), and changes made by
 //! other programs are noticed instead of overwritten.
 use crate::disk::unfinished;
+use crate::turn::Turn;
 use serde::{Deserialize, Serialize};
 use siphasher::sip128::{Hasher128, SipHasher13};
 use std::{
@@ -11,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
     time::SystemTime,
 };
+use tempfile::NamedTempFile;
 
 /// Which contents a file had: its length and a checksum. The same contents
 /// give the same version in every run, so it can be stored.
@@ -71,7 +73,7 @@ impl FileVersion {
 
 /// Opens a file for reading if it is an ordinary one. This never waits, as
 /// opening a pipe would.
-fn open_regular(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+pub(crate) fn open_regular(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -131,6 +133,8 @@ pub enum SaveProblem {
     Exists,
     /// The file is marked read-only; see [`SaveOptions::replace_read_only`].
     ReadOnly,
+    /// Another program was saving the file for too long. Try again.
+    Busy,
     /// The user may not write there.
     NotAllowed,
     /// The disk is full, or the user may not have more of it. See
@@ -194,6 +198,14 @@ fn io_error(path: &Path, e: &io::Error) -> SaveError {
 ///   until that is done.
 /// - [`SaveOptions::expect`] refuses to overwrite what another program wrote
 ///   since. It is checked right before the file is replaced.
+/// - Saves of one file by this function wait for each other, in all programs
+///   of the user on this computer. Of several that expect the same contents
+///   one succeeds, and the others find [`SaveProblem::Changed`].
+///
+/// A program that writes the file in another way doesn't wait. What it writes
+/// in the moment between the check and the replacing is lost; no system can
+/// rule that out. Neither do other computers on a shared folder wait, nor
+/// disks without locks.
 ///
 /// Missing folders are made.
 pub fn save_file(
@@ -246,6 +258,54 @@ pub fn save_file(
     write_in_place(path, folder, bytes, &options.expect, &old)
 }
 
+/// Waits for other saves of the file. Who writes over anything doesn't wait
+/// forever.
+fn take_turn(path: &Path, expect: &Expect) -> Result<Option<Turn>, SaveError> {
+    match Turn::take(path) {
+        Ok(turn) => Ok(Some(turn)),
+        Err(_) if *expect == Expect::Anything => Ok(None),
+        Err(_) => Err(error(
+            path,
+            SaveProblem::Busy,
+            "another program is saving the file",
+        )),
+    }
+}
+
+/// Gives a whole new file its name, if `expect` still holds.
+fn publish(mut new: NamedTempFile, path: &Path, expect: &Expect) -> Result<(), SaveError> {
+    loop {
+        let turn = take_turn(path, expect)?;
+        check(path, expect)?;
+        let is_missing = turn.as_ref().is_some_and(|turn| turn.is_missing);
+        let lost = match is_missing {
+            true => new.persist_noclobber(path),
+            false => new.persist(path),
+        };
+        let Err(lost) = lost else { return Ok(()) };
+        let exists = lost.error.kind() == io::ErrorKind::AlreadyExists;
+        match expect {
+            // Somebody else has just made it: now it is replaced.
+            Expect::Anything if is_missing && exists => new = lost.file,
+            // Not every disk can do it without replacing.
+            Expect::Anything if is_missing => {
+                let placed = lost.file.persist(path);
+                return placed.map(drop).map_err(|e| io_error(path, &e.error));
+            }
+            _ if exists => return Err(exists_now(path)),
+            _ => return Err(io_error(path, &lost.error)),
+        }
+    }
+}
+
+fn exists_now(path: &Path) -> SaveError {
+    error(
+        path,
+        SaveProblem::Exists,
+        "there is a file with this name now",
+    )
+}
+
 /// Where a path leads after its links. The file itself may be missing.
 fn follow_links(path: &Path) -> io::Result<PathBuf> {
     let mut path = path.to_path_buf();
@@ -278,11 +338,7 @@ fn check(path: &Path, expect: &Expect) -> Result<(), SaveError> {
     };
     match expect {
         Expect::Anything => Ok(()),
-        Expect::Missing if fs::symlink_metadata(path).is_ok() => Err(error(
-            path,
-            SaveProblem::Exists,
-            "there is a file with this name now",
-        )),
+        Expect::Missing if fs::symlink_metadata(path).is_ok() => Err(exists_now(path)),
         Expect::Missing => Ok(()),
         Expect::Version(expected) => {
             // Another length needs no reading.
@@ -318,21 +374,7 @@ fn write_new(
     let mut new = unfinished(folder, &mut builder).map_err(fail)?;
     new.write_all(bytes).map_err(fail)?;
     new.as_file().sync_all().map_err(fail)?;
-    if *expect == Expect::Anything {
-        new.persist(path).map_err(|e| fail(e.error))?;
-    } else {
-        new.persist_noclobber(path).map_err(|e| {
-            if e.error.kind() == io::ErrorKind::AlreadyExists {
-                error(
-                    path,
-                    SaveProblem::Exists,
-                    "there is a file with this name now",
-                )
-            } else {
-                fail(e.error)
-            }
-        })?;
-    }
+    publish(new, path, expect)?;
     sync_folder(folder);
     Ok(FileVersion::of(bytes))
 }
@@ -357,14 +399,13 @@ fn replace(
     }
     new.write_all(bytes).map_err(fail)?;
     new.as_file().sync_all().map_err(fail)?;
-    check(path, expect)?;
     // Windows does not replace a read-only file.
     #[cfg(windows)]
     let _ = set_writable(path, old);
-    let placed = new.persist(path);
+    let placed = publish(new, path, expect);
     #[cfg(windows)]
     let _ = fs::set_permissions(path, old.permissions());
-    placed.map_err(|e| fail(e.error))?;
+    placed?;
     sync_folder(folder);
     Ok(Some(FileVersion::of(bytes)))
 }
@@ -384,6 +425,7 @@ fn write_in_place(
         set_writable(path, old).map_err(fail)?;
     }
     let result = (|| {
+        let _turn = take_turn(path, expect)?;
         let mut file = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -600,11 +642,22 @@ pub enum FileChange {
 /// many files a second: the contents are only read again when the file's
 /// time or size changed, and a file written with the same contents counts as
 /// unchanged.
+///
+/// It also remembers the [base](Self::base): the contents that the program's
+/// own text was made from. [`Self::save`] only replaces those, however often
+/// [`Self::check`] has seen others. Whoever edits the file answers a change
+/// with one of these:
+///
+/// - [`Self::read`] loads the file again and drops the own text.
+/// - [`Self::accept`] keeps the own text: the next save may replace what the
+///   last check has seen. A change after that is refused again.
+/// - [`Self::overwrite`] saves over whatever is there.
 #[derive(Clone, Debug)]
 pub struct FileWatch {
     path: PathBuf,
     seen: Option<Seen>,
     version: Option<FileVersion>,
+    base: Option<FileVersion>,
 }
 
 impl FileWatch {
@@ -617,6 +670,7 @@ impl FileWatch {
         Ok(Self {
             path,
             seen,
+            base: version.clone(),
             version,
         })
     }
@@ -625,13 +679,55 @@ impl FileWatch {
         &self.path
     }
 
-    /// The contents last seen or saved, for [`SaveOptions::expect`]; `None`
-    /// when there was no file.
+    /// The contents last seen or saved; `None` when there was no file.
     pub fn version(&self) -> Option<&FileVersion> {
         self.version.as_ref()
     }
 
-    /// What changed since the last call. Each change is told once.
+    /// The contents that the program's own text was made from, which
+    /// [`Self::save`] expects; `None` when there was no file.
+    pub fn base(&self) -> Option<&FileVersion> {
+        self.base.as_ref()
+    }
+
+    /// For text that was made from other contents, such as a draft from the
+    /// last run.
+    pub fn set_base(&mut self, base: Option<FileVersion>) {
+        self.base = base;
+    }
+
+    /// Whether the last check has seen other contents than the base, so that
+    /// a save would be refused.
+    pub fn is_outdated(&self) -> bool {
+        self.version != self.base
+    }
+
+    /// Reads the file and makes what it has now the base. `None` when there is
+    /// no file; then a save makes it.
+    pub fn read(&mut self) -> io::Result<Option<Vec<u8>>> {
+        let seen = seen(&self.path);
+        let bytes = match open_regular(&self.path) {
+            Ok((mut file, _)) => {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                Some(bytes)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        self.seen = seen;
+        self.version = bytes.as_deref().map(FileVersion::of);
+        self.accept();
+        Ok(bytes)
+    }
+
+    /// The next save may replace what the last check has seen.
+    pub fn accept(&mut self) {
+        self.base.clone_from(&self.version);
+    }
+
+    /// What changed since the last call. Each change is told once. The base
+    /// stays.
     pub fn check(&mut self) -> io::Result<Option<FileChange>> {
         let seen = seen(&self.path);
         if seen == self.seen && seen.is_some() == self.version.is_some() {
@@ -649,11 +745,11 @@ impl FileWatch {
         }))
     }
 
-    /// Saves over the contents last seen (whatever `options` expects), so a
-    /// change by another program is refused. The new contents are not
-    /// reported as a change.
+    /// Saves over the base (whatever `options` expects), so a change by
+    /// another program is refused, also one that a check has told. The new
+    /// contents are the base then, and are not reported as a change.
     pub fn save(&mut self, bytes: &[u8], options: &SaveOptions) -> Result<(), SaveError> {
-        self.save_expecting(bytes, options, self.version.clone().into())
+        self.save_expecting(bytes, options, self.base.clone().into())
     }
 
     /// Saves over whatever is there.
@@ -673,6 +769,7 @@ impl FileWatch {
         };
         self.version = Some(save_file(&self.path, bytes, &options)?);
         self.seen = seen(&self.path);
+        self.accept();
         Ok(())
     }
 }

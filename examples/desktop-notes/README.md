@@ -36,7 +36,8 @@ open: both check each file before they write it. The window shows new notes afte
   already there and brings it forward.
 - Icons on buttons, menu items and labels, and a window icon from an SVG.
 - Menus whose shortcuts work (`Commands`), and undo from the menu and the keyboard.
-- A note in a window of its own, which asks whether to save when it is closed.
+- A note in a window of its own, which asks whether to save when it is closed. "Save all"
+  saves it too.
 - A list with shortened titles, a multi-line text box, a number box, a
   section that opens and closes, and a start page whose cards reflow.
 - Standard folders and a remembered window size.

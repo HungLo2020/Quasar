@@ -524,6 +524,65 @@ fn a_note_in_its_own_window_asks_before_its_text_is_lost() {
 }
 
 #[test]
+fn save_all_saves_the_notes_in_their_own_windows_too() {
+    let folder = tempfile::tempdir().unwrap();
+    let read = |name: &str| std::fs::read_to_string(folder.path().join(name)).unwrap();
+    let mut app = app(folder.path());
+    for text in ["One", "Two", "Three"] {
+        app.act("new");
+        app.act(&format!("write {text}"));
+    }
+    // The last one was never saved before it got its window.
+    app.act("window");
+    app.act("save");
+    assert_eq!(app.status, "Saved 3 notes");
+    assert_eq!(read("note-003.txt"), "Three");
+
+    let typed = |text: &str| UiInput {
+        text: text.into(),
+        ..UiInput::default()
+    };
+    apart(&mut app, typed(" apart"));
+    app.act("select 0");
+    app.act("write  here");
+    app.act("select 1");
+    frame(&mut app, UiInput::default());
+    assert!(find(&app, "2 notes are not saved").is_some());
+    app.act("save");
+    assert_eq!(app.status, "Saved 2 notes");
+    assert_eq!(read("note-001.txt"), "One here");
+    assert_eq!(read("note-003.txt"), "Three apart");
+    assert!(!app.apart[0].changed);
+
+    // The main window says so when there is something new to save.
+    frame(&mut app, UiInput::default());
+    apart(&mut app, typed("!"));
+    frame(&mut app, UiInput::default());
+    assert!(find(&app, "1 note is not saved").is_some());
+    // Another program was faster: both texts stay until the person chooses.
+    std::fs::write(folder.path().join("note-003.txt"), "Theirs").unwrap();
+    app.act("select 0");
+    app.act("write !");
+    app.act("save");
+    assert!(app.take_failure().is_some());
+    assert_eq!(read("note-001.txt"), "One here!");
+    assert_eq!(read("note-003.txt"), "Theirs");
+    assert_eq!(app.apart[0].text, "Three apart!");
+    assert!(app.apart[0].changed && app.apart[0].saves_over());
+    app.act("save");
+    assert!(app.take_failure().is_some());
+    assert_eq!(read("note-003.txt"), "Theirs");
+    app.apart[0].act("save");
+    apart(&mut app, UiInput::default());
+    assert_eq!(read("note-003.txt"), "Three apart!");
+    app.act("save");
+    assert_eq!(app.status, "Nothing to save");
+    let again = self::app(folder.path());
+    let texts: Vec<_> = again.notes.list.iter().map(|note| &*note.text).collect();
+    assert_eq!(texts, ["One here!", "Two", "Three apart!"]);
+}
+
+#[test]
 fn the_folder_opens_in_the_file_manager() {
     let folder = tempfile::tempdir().unwrap();
     let notes = folder.path().join("notes");

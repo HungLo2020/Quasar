@@ -1,5 +1,5 @@
 //! A file that is open in the editor and that other programs may change.
-use quasar_storage::{Expect, FileVersion, FileWatch, SaveError, SaveOptions, SaveProblem};
+use quasar_storage::{FileVersion, FileWatch, SaveError, SaveOptions, SaveProblem};
 use std::path::Path;
 
 /// Remembers what the file held when the editor read or wrote it, so that
@@ -7,9 +7,6 @@ use std::path::Path;
 #[derive(Clone, Debug)]
 pub(crate) struct Watched {
     watch: FileWatch,
-    /// The contents that the editor's changes were made to; `None` when
-    /// there was no file.
-    base: Option<FileVersion>,
     conflict: bool,
 }
 
@@ -28,10 +25,8 @@ pub(crate) enum Found {
 impl Watched {
     /// `path`, as it is now.
     pub(crate) fn new(path: &Path) -> std::io::Result<Self> {
-        let watch = FileWatch::new(path)?;
         Ok(Self {
-            base: watch.version().cloned(),
-            watch,
+            watch: FileWatch::new(path)?,
             conflict: false,
         })
     }
@@ -42,31 +37,28 @@ impl Watched {
 
     /// The contents that the editor's changes were made to.
     pub(crate) fn base(&self) -> Option<&FileVersion> {
-        self.base.as_ref()
+        self.watch.base()
     }
 
     /// The editor has read `bytes` from the file.
     pub(crate) fn read(&mut self, bytes: &[u8]) {
-        self.base = Some(FileVersion::of(bytes));
+        self.watch.set_base(Some(FileVersion::of(bytes)));
         self.conflict = false;
     }
 
     /// The editor holds changes that were made to `base`: a conflict when
     /// the file has other contents.
     pub(crate) fn changes_of(&mut self, base: Option<FileVersion>) {
-        self.base = base;
-        self.conflict = self.differs();
+        self.watch.set_base(base);
+        self.conflict = self.watch.is_outdated();
     }
 
     /// The file, as it is, has another name now.
     pub(crate) fn rename(&mut self, path: &Path) {
-        if let Ok(watch) = FileWatch::new(path) {
+        if let Ok(mut watch) = FileWatch::new(path) {
+            watch.set_base(self.base().cloned());
             self.watch = watch;
         }
-    }
-
-    fn differs(&self) -> bool {
-        self.watch.version() != self.base.as_ref()
     }
 
     /// Whether another program changed the file under unsaved changes.
@@ -79,7 +71,7 @@ impl Watched {
     pub(crate) fn poll(&mut self, unsaved: bool) -> Option<Found> {
         // A file that can't be read now may be readable next time.
         self.watch.check().ok()?;
-        if !self.differs() {
+        if !self.watch.is_outdated() {
             self.conflict = false;
             return None;
         }
@@ -94,26 +86,16 @@ impl Watched {
     /// Writes the file; refused when another program changed it since the
     /// editor read it, unless `force`.
     pub(crate) fn save(&mut self, bytes: &[u8], force: bool) -> Result<(), SaveError> {
-        let expect = match force {
-            true => Expect::Anything,
-            false => self.base.clone().into(),
+        let options = SaveOptions::default();
+        let saved = match force {
+            true => self.watch.overwrite(bytes, &options),
+            false => self.watch.save(bytes, &options),
         };
-        let options = SaveOptions {
-            expect,
-            ..SaveOptions::default()
+        self.conflict = match &saved {
+            Ok(()) => false,
+            Err(e) => self.conflict || in_conflict(e),
         };
-        match quasar_storage::save_file(self.path(), bytes, &options) {
-            Ok(version) => {
-                self.base = Some(version);
-                self.conflict = false;
-                let _ = self.watch.check();
-                Ok(())
-            }
-            Err(e) => {
-                self.conflict |= in_conflict(&e);
-                Err(e)
-            }
-        }
+        saved
     }
 }
 

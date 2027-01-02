@@ -93,6 +93,8 @@ pub struct App {
     keys: Commands,
     /// Notes in windows of their own.
     pub apart: Vec<NoteWindow>,
+    /// How many of them had unsaved text when this was last shown.
+    changed_apart: usize,
     editor: Option<NodeId>,
     text_size: Option<NodeId>,
     look: Option<NodeId>,
@@ -132,6 +134,7 @@ impl App {
                 Command::new("redo").key("Ctrl+Shift+Z").key("Ctrl+Y"),
             ]),
             apart: Vec::new(),
+            changed_apart: 0,
             editor: None,
             text_size: None,
             look: None,
@@ -277,7 +280,6 @@ impl App {
             ("size", Some(size)) => self.settings.text_size = (size as f64).clamp(8.0, 40.0),
             ("settings", _) => self.settings.settings_open = !self.settings.settings_open,
             ("quit", _) => {
-                self.save_apart();
                 self.save();
                 // With text that is saved nowhere, the person decides.
                 self.asking = self.unsaved() > 0;
@@ -373,8 +375,11 @@ impl App {
         self.stale = true;
     }
 
+    /// Saves all notes, each where it is open.
     fn save(&mut self) {
-        let saved = self.notes.save();
+        let apart = &self.apart;
+        let is_apart = |note: &Note| apart.iter().any(|window| window.note == note.id);
+        let saved = self.notes.save(is_apart) + self.save_apart();
         let problems: Vec<_> = self.problems().collect();
         match (&problems[..], saved) {
             ([], 0) => self.status = "Nothing to save".into(),
@@ -388,12 +393,16 @@ impl App {
         }
     }
 
-    /// Saves what was written in the notes' own windows. What fails stays there.
-    fn save_apart(&mut self) {
+    /// Saves what was written in the notes' own windows and returns how many it
+    /// saved. What fails stays there.
+    fn save_apart(&mut self) -> usize {
+        let mut count = 0;
         for window in self.apart.iter_mut().filter(|window| window.changed) {
             let saved = self.notes.save_text(window.note, &window.text, false);
+            count += usize::from(saved.is_ok());
             window.saved(saved);
         }
+        count
     }
 
     /// Why notes could not be saved, here and in windows of their own.
@@ -500,6 +509,13 @@ impl App {
 
     /// Shows what commands have changed.
     pub fn refresh(&mut self, viewport: Rect, scale: f32, measure: &dyn TextMeasure) {
+        let changed = self.apart.iter().filter(|window| window.changed).count();
+        if changed > self.changed_apart {
+            // "Saved" no longer holds.
+            self.status.clear();
+        }
+        self.stale |= changed != self.changed_apart;
+        self.changed_apart = changed;
         if self.stale {
             self.rebuild(viewport, scale, measure);
         }
@@ -638,8 +654,7 @@ impl App {
                 count => format!("Let go to open {count} files as notes"),
             }
         } else if self.status.is_empty() {
-            let unsaved = self.notes.list.iter().filter(|note| note.changed).count();
-            match unsaved {
+            match self.unsaved() {
                 0 => "All notes are saved".to_owned(),
                 1 => "1 note is not saved".to_owned(),
                 count => format!("{count} notes are not saved"),

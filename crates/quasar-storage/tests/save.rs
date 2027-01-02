@@ -77,6 +77,87 @@ fn a_backup_has_the_contents_from_before() {
     assert_eq!(names(dir.path()), ["a.txt", "a.txt~"]);
 }
 
+/// Several writers each add one, again and again, and try anew when another
+/// was faster.
+#[test]
+fn no_save_is_lost_among_many() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("count");
+    save_file(&path, b"0", &SaveOptions::default()).unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let mut left = 25;
+                while left > 0 {
+                    // On Windows a file can't be read while it is replaced.
+                    let Ok(old) = fs::read(&path) else { continue };
+                    let count: u32 = std::str::from_utf8(&old).unwrap().parse().unwrap();
+                    let new = (count + 1).to_string();
+                    left -= u32::from(save_file(&path, new.as_bytes(), &expecting(&old)).is_ok());
+                }
+            });
+        }
+    });
+    assert_eq!(fs::read(&path).unwrap(), b"100");
+}
+
+#[test]
+fn a_change_that_was_told_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    let options = SaveOptions::default();
+    fs::write(&path, b"old").unwrap();
+    let mut watch = FileWatch::new(&path).unwrap();
+    let refused = |watch: &mut FileWatch| {
+        let refused = watch.save(b"mine", &SaveOptions::default());
+        refused.unwrap_err().problem
+    };
+
+    // However often somebody looks, while the person decides.
+    fs::write(&path, b"theirs").unwrap();
+    assert_eq!(watch.check().unwrap(), Some(FileChange::Changed));
+    for _ in 0..3 {
+        assert_eq!(watch.check().unwrap(), None);
+        assert!(watch.is_outdated());
+        assert_eq!(refused(&mut watch), SaveProblem::Changed);
+    }
+    assert_eq!(watch.base(), Some(&FileVersion::of(b"old")));
+
+    // Keep mine: but not over what came after that.
+    watch.accept();
+    fs::write(&path, b"theirs, again").unwrap();
+    assert_eq!(refused(&mut watch), SaveProblem::Changed);
+    assert_eq!(watch.check().unwrap(), Some(FileChange::Changed));
+    watch.accept();
+    watch.save(b"mine", &options).unwrap();
+    assert!(!watch.is_outdated());
+
+    // Use theirs.
+    fs::write(&path, b"new ones").unwrap();
+    assert_eq!(watch.read().unwrap().as_deref(), Some(&b"new ones"[..]));
+    assert_eq!(watch.check().unwrap(), None);
+    watch.save(b"mine", &options).unwrap();
+
+    // The same contents came back: nothing to decide.
+    fs::write(&path, b"others").unwrap();
+    watch.check().unwrap();
+    fs::write(&path, b"mine").unwrap();
+    watch.check().unwrap();
+    assert!(!watch.is_outdated());
+    watch.save(b"mine", &options).unwrap();
+
+    // A deleted file doesn't come back by itself either.
+    fs::remove_file(&path).unwrap();
+    assert_eq!(watch.check().unwrap(), Some(FileChange::Removed));
+    assert_eq!(refused(&mut watch), SaveProblem::Removed);
+    assert!(!path.exists());
+    watch.overwrite(b"mine", &options).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert_eq!(watch.read().unwrap(), None);
+    watch.save(b"mine", &options).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"mine");
+}
+
 #[test]
 fn a_watch_tells_each_change_once() {
     let dir = tempfile::tempdir().unwrap();

@@ -317,8 +317,8 @@ opened from Finder don't reach a program that is already running.
 
 ## Saving documents
 
-`write_json` is enough for your own settings. For the user's files, `FileWatch`
-can detect external changes and save against the last observed contents:
+`write_json` is enough for your own settings. For the user's files, use `FileWatch`. It
+notices when another program changes the file, and doesn't save over that:
 
 <!-- sample:
 let path = std::path::Path::new("a.txt"); let new_text: Vec<u8> = todo!(); -->
@@ -326,41 +326,51 @@ let path = std::path::Path::new("a.txt"); let new_text: Vec<u8> = todo!(); -->
 use quasar_storage::{FileWatch, SaveOptions, SaveProblem};
 
 let mut file = FileWatch::new(path)?;
-let text = std::fs::read(path)?;
+let text = file.read()?; // None when there is no file yet
 
 // About once a second, or when the window gets the focus:
 if file.check()?.is_some() {
-    // Another program changed or deleted the file. Resolve that change before
-    // allowing an ordinary save; merely checking updates the watch's version.
+    // Another program changed or deleted the file: load it again or ask.
 }
 
-// On a save action, only after any pending change has been resolved:
 match file.save(&new_text, &SaveOptions::default()) {
     Ok(()) => {}
     Err(e) if e.problem == SaveProblem::Changed => {
-        // Ask the user, then call `file.overwrite(..)` to keep your version.
+        // Ask the user which text to keep.
     }
     Err(e) => eprintln!("{e}"),
 }
 ```
 
-Keep the document's editing baseline separate from its latest observed file version if you
-continue polling while a conflict decision is pending. Otherwise, block ordinary saves after
-`check()` reports a change until the editor reloads the file or the user chooses to keep their
-text. `save_file` with `Expect::Version` can use the version of the bytes the editor actually
-loaded, independently of the watch. The version comparison immediately precedes publication,
-but is not an atomic compare-and-swap against another simultaneous writer. Use application-
-level writer coordination if you need that guarantee between cooperating processes.
+`save` only replaces the contents that your text was made from (`base()`), which are those
+last read or saved. You can keep checking while the user decides; the save is refused until
+you answer with one of these:
 
-A failed save, for example on a full disk (`SaveProblem::DiskFull`), normally leaves the old
-contents; this is not a transactional guarantee for all in-place or multi-file writes. `free_space(path)` returns how many bytes are left, so you can warn earlier.
+| Call | What it does |
+|---|---|
+| `read()` | Loads the file again. Use it when nothing is unsaved, or when the user takes the other text |
+| `accept()` | Keeps your text: the next save may replace what the last check has seen. If the file has changed again since then, that save is refused too |
+| `overwrite(..)` | Saves over whatever is there |
+
+`set_base` is for a draft from the last run, which was made from older contents.
+`save_file` does a single save without a `FileWatch`. Its `Expect` says what it may replace.
+
+Saves of one file wait for each other, also those of other programs that use
+`quasar_storage`. When two of them saw the same contents, one is saved and the other gets
+`SaveProblem::Changed`. If another program holds the file for over two seconds, the save
+fails with `SaveProblem::Busy`; try again later. Other programs don't wait for yours. If
+one of them writes in the moment between the last check and the save, its text is lost, and
+no check can prevent that. Nor do saves wait for other computers on a shared folder.
+
+A failed save, for example on a full disk (`SaveProblem::DiskFull`), leaves the old
+contents. Only a file with several hard links has to be written in place; if the computer
+stops in the middle of that, the old contents are beside it in a file called `.before-` and
+something. `free_space(path)` returns how many bytes are left, so you can warn earlier.
 A program that is killed while saving can leave a `.saving-*.tmp` file behind.
 `remove_unfinished_saves(folder)` deletes those that no running program is writing.
 
-Permissions,
-owner and symbolic links are kept. `SaveOptions` can keep a backup (`notes.txt~`)
-and replace a file that is marked read-only. `save_file` does a single save without
-a `FileWatch`.
+Permissions, owner and links are kept. `SaveOptions` can keep a backup (`notes.txt~`)
+and replace a file that is marked read-only.
 
 Quitting saves too, and that can fail. Save in `close_requested`, and return `false` when
 something could not be saved, so that the window stays and you can ask. In the same way, a
