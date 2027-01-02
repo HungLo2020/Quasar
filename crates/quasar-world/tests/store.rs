@@ -477,6 +477,45 @@ fn failed_writes_are_kept_and_tried_again() {
 }
 
 #[test]
+fn failed_writes_at_equal_coordinates_in_different_levels_stay_independent() {
+    for options in [WorkerOptions::default(), WorkerOptions::ORDERED] {
+        let worker = StoreWorker::with_options(Full::default(), "full", options).unwrap();
+        let cell = Cell::column(3, 4);
+        worker.save("a", cell, vec![0]);
+        worker.save("b", cell, vec![1]);
+        worker.flush().unwrap();
+        worker.with_store(|store| store.full = true);
+
+        worker.save("a", cell, vec![2]);
+        worker.delete("b", cell);
+        worker.flush().unwrap_err();
+        assert_eq!(worker.take_errors().len(), 2);
+        let failed = vec![("a".to_owned(), cell), ("b".to_owned(), cell)];
+        assert_eq!(worker.failed_writes(), failed);
+        assert_eq!(
+            worker.load("a", cell).wait().unwrap().as_deref(),
+            Some(&vec![2])
+        );
+        assert!(worker.load("b", cell).wait().unwrap().is_none());
+
+        // Superseding a failed write in one level must not discard another
+        // level's failed delete at the same coordinates.
+        worker.save("a", cell, vec![3]);
+        worker.with_store(|store| store.full = false);
+        worker.flush().unwrap_err();
+        worker.take_errors();
+        worker.flush().unwrap();
+
+        assert!(worker.failed_writes().is_empty());
+        worker.read_with(|store| {
+            assert_eq!(store.inner.read("a", cell).unwrap(), Some(vec![3]));
+            assert_eq!(store.inner.read("b", cell).unwrap(), None);
+            assert!(!store.writes.contains(&vec![2]), "{:?}", store.writes);
+        });
+    }
+}
+
+#[test]
 fn a_write_that_can_never_work_is_not_kept() {
     let dir = tempfile::tempdir().unwrap();
     let worker = StoreWorker::new(DirStore::new(dir.path())).unwrap();
